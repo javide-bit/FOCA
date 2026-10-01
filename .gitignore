@@ -1,0 +1,22 @@
+# Documentos locales y resultados del anonimizador
+/md_limpios/
+/prueba.md
+*.bak
+
+# Python y entornos locales
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Credenciales y datos locales
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+
+# Ficheros del sistema
+Thumbs.db
+.DS_Store
