@@ -1,6 +1,36 @@
-# 🛡️ Limpiador y Anonimizador Local de Archivos Markdown (.md)
+# <img src="foca-logo-64.png" width="48" height="48" alt="FOCA Logo" style="vertical-align: middle;"> FOCA v2.0 - Limpiador y Anonimizador Local de Documentos
 
-Herramienta **100% local y offline**, sin conexión a internet ni dependencias externas, diseñada para buscar, eliminar o anonimizar datos personales y sensibles en archivos Markdown de forma segura y rápida.
+Herramienta **100% local, offline y privada**, sin conexión a internet ni dependencias externas obligatorias, diseñada para buscar, eliminar, seudonimizar y auditar datos personales, sensibles y oficiales en documentos de múltiples formatos de forma segura y rápida.
+
+---
+
+## 🦭 Novedades y Capacidades en FOCA v2.0
+
+- **Soporte Multi-Formato**:
+  - 📝 **Markdown** (`.md`, `.markdown`) y texto plano (`.txt`, `.log`, `.csv`, `.json`).
+  - 📄 **Microsoft Word** (`.docx`): Extracción automática de párrafos y tablas.
+  - 📑 **Archivos PDF** (`.pdf`): Extracción y anonimización de texto con separación por páginas.
+- **Identidad Visual y Favicon**:
+  - Logotipo oficial de la FOCA integrado en el encabezado.
+  - Favicon e icono nativo para la barra de tareas y título de Windows (`foca-logo.ico`).
+- **🎭 Seudonimización Consistente (Coherencia Narrativa)**:
+  - En lugar de sustituir todo por `[NOMBRE_ELIMINADO]`, asigna seudónimos únicos y coherentes (ej. `[PERSONA_1]`, `[PERSONA_2]`, `[DOMICILIO_1]`).
+  - Si una persona aparece 10 veces en el documento, se reemplaza siempre por el mismo identificador para preservar el hilo conductor del relato.
+  - Opción de exportar un diccionario de correspondencias en JSON (`correspondencias_seudonimos.json`) para trazabilidad autorizada.
+- **📜 Certificado de Auditoría Criptográfica SHA-256 (RGPD / LOPD)**:
+  - Genera automáticamente un informe formal (`certificado_auditoria_foca.md`) con las huellas digitales inmutables (SHA-256) antes y después de la limpieza.
+  - Detalle minucioso de cada categoría y ocurrencia detectada (ideal para peritajes judiciales y justificación legal).
+- **🖱️ Drag & Drop Nativo (Arrastrar y Soltar)**:
+  - Arrastra archivos o carpetas directamente desde el Explorador de Windows a la ventana para cargarlos instantáneamente.
+  - También compatible con pegar rutas del portapapeles mediante **Ctrl+V**.
+- **🌙 Modo Oscuro y Modo Claro**:
+  - Interruptor en el encabezado para alternar entre diseño oscuro y claro con un solo clic. Tu preferencia se recuerda automáticamente.
+- **Previsualizador Comparativo (Diff Interactivo)**:
+  - Scroll vertical y horizontal **sincronizado** entre el texto original y el texto anonimizado.
+  - Resaltado en color (rojo suave en el original, verde suave en el limpio).
+  - Copiar texto limpio al portapapeles o guardar copias individuales con 1 clic.
+- **📦 Compilación a Ejecutable Portable (`FOCA.exe`)**:
+  - Incluye script `compilar_exe.bat` para generar un ejecutable independiente de Windows que no requiere tener Python instalado.
 
 ---
 
@@ -9,55 +39,61 @@ Herramienta **100% local y offline**, sin conexión a internet ni dependencias e
 ### Opción 1: Con doble clic en Windows
 Haz doble clic en el archivo **`ejecutar.bat`**. Se abrirá directamente la interfaz gráfica de escritorio.
 
-### Opción 2: Desde la consola / terminal
+### Opción 2: Compilar como `.exe` portable
+Haz doble clic en **`compilar_exe.bat`**. Se generará el ejecutable en `dist/FOCA/FOCA.exe`.
+
+### Opción 3: Desde la consola / terminal
 ```bash
 python main.py
 ```
 
 ---
 
-## 📋 Reglas de Detección Incluidas
+## 📋 Reglas de Detección Disponibles
 
 | Regla | Descripción | Ejemplo Detectado |
 |---|---|---|
-| **Emails** | Direcciones de correo electrónico | `usuario@empresa.com` |
-| **Nombres y Apellidos** | Nombre(s) en minúsculas y Apellido(s) en MAYÚSCULAS | `Ana Maria LOPEZ RUIZ`, `Carlos SANCHEZ DIAZ` |
-| **Teléfonos** | Números fijos y móviles (+34, España e internacionales) | `+34 612 34 56 78`, `912345678` |
-| **Identificadores** | DNI, NIE y CIF | `12345678Z`, `X1234567T`, `B12345678` |
-| **Direcciones IP** | IPv4 e IPv6 | `192.168.1.50`, `10.0.0.1` |
-| **Tarjetas de Crédito** | Números de 15 a 16 dígitos | `4532-1234-5678-9010` |
-| **Tokens / API Keys** | UUIDs, claves API, tokens Bearer | `Bearer abcdef1234567890` |
+| **Identificadores (DNI/NIE/CIF)** | Documentos de identidad españoles | `12345678Z`, `12345678-Z`, `X-1234567-T`, `B12345678` |
+| **Cuentas Bancarias (IBAN)** | Códigos IBAN nacionales e internacionales | `ES12 3456 7890 12 3456789012`, `ES9820385778983000760234` |
+| **Seguridad Social (NUSS)** | Números de afiliación a la Seguridad Social | `28 12345678 40`, `NUSS: 123456789012` |
+| **Matrículas de Vehículos** | Matrículas formato moderno y clásico | `1234 BCD`, `M-1234-AB`, `GR-5678-CD` |
+| **Nombres en Filiaciones** | Identificados en vía pública, denunciantes, filiados | `Identificado en vía pública LAURA GOMEZ PEREZ` |
+| **Nombres de Padres** | Filiación familiar | `hijo de PEDRO Y MARIA`, `hija de Juan y Carmen` |
+| **Domicilios y Direcciones** | Calles, avenidas y números de vivienda | `con domicilio en CALLE ALTA 5 P01, GRANADA` |
+| **Fechas/Lugares de Nacimiento** | Datos de natalidad en atestados y formularios | `nacido en MADRID el 01/01/1980` |
+| **Nombres de Personas** | Formato mixto ('Nombre APELLIDOS') o mayúsculas | `Ana Maria LOPEZ RUIZ`, `Carlos SANCHEZ DIAZ` |
+| **Teléfonos** | Móviles y fijos (+34, 6xx, 7xx, 8xx, 9xx) | `+34 612 34 56 78`, `912345678` |
+| **Emails** | Direcciones de correo electrónico | `usuario@empresa.com`, `contacto@organizacion.es` |
+| **Direcciones IP** | IPv4 e IPv6 públicas o privadas | `192.168.1.50`, `10.0.0.1`, `fe80::1` |
+| **Tarjetas de Crédito** | Formatos estándar de 16 dígitos | `4532-1234-5678-9010` |
+| **Tokens / API Keys** | UUIDs, claves API, tokens Bearer | `Bearer abcdef1234567890`, `api_key = "..."` |
 | **Comentarios HTML** | Bloques de notas ocultas | `<!-- Nota privada -->` |
 | **Frontmatter YAML** | Metadatos iniciales del Markdown | `--- title: ... ---` |
-| **Términos personalizados** | Palabras o nombres específicos configurables | Nombres de clientes, proyectos, etc. |
+| **Términos personalizados** | Palabras o nombres configurables por el usuario | Nombres de proyectos, empresas o clientes |
 
 ---
 
-## ⚙️ Modos de Limpieza
+## ⚙️ Modos de Anonimización
 
-1. **Sustituir por etiquetas (Anonimización)**: Reemplaza cada dato por su tipo (ej. `[EMAIL_ELIMINADO]`, `[ID_ELIMINADO]`) o una etiqueta fija personalizada como `[CONFIDENCIAL]`.
-2. **Eliminación Total**: Borra por completo el texto o valor sensible.
-
----
-
-## 💾 Opciones de Guardado Seguro
-
-- **Nueva carpeta de salida (Recomendado)**: Exporta las versiones limpias a una carpeta seleccionada sin alterar los archivos originales.
-- **Sobrescribir in situ**: Modifica los archivos originales con la opción de generar automáticamente copias de seguridad `.bak`.
+1. **Sustituir por etiquetas de tipo**: Reemplaza cada dato según su naturaleza (ej. `[EMAIL_ELIMINADO]`, `[DNI_ELIMINADO]`, `[IBAN_ELIMINADO]`).
+2. **Seudonimización Consistente**: Sustituye por claves correlativas (`[PERSONA_1]`, `[DOMICILIO_1]`), manteniendo la coherencia de lectura.
+3. **Máscara uniforme personalizada**: Reemplaza todas las coincidencias por un texto común (ej. `[REDACTADO]`, `[CONFIDENCIAL]` o `████████`).
+4. **Eliminación Total**: Borra por completo el texto sensible del documento.
 
 ---
 
 ## 💻 Uso por Línea de Comandos (CLI)
 
-También puedes usar el script de forma desatendida o automatizada:
-
 ```bash
-# Procesar una carpeta y guardar en otra:
-python main.py ./mis_documentos -o ./documentos_limpios
+# Anonimizar aplicando el perfil recomendado y generando certificado de auditoría SHA-256:
+python main.py ./mis_documentos -o ./documentos_limpios --preset recommended --audit
 
-# Eliminar completamente en vez de sustituir:
+# Seudonimización consistente exportando tabla de correspondencias en JSON:
+python main.py ./atestado.docx -o ./limpios -m pseudonym --export-pseudonyms
+
+# Procesar archivos PDF o Word directamente:
+python main.py ./informe.pdf -o ./informes_limpios
+
+# Eliminar completamente los datos en vez de sustituir por etiquetas:
 python main.py ./notas.md -m delete
-
-# Añadir términos personalizados a borrar:
-python main.py ./notas.md --custom-words "ProyectoTopSecret,ClienteX"
 ```

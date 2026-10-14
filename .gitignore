@@ -1,7 +1,18 @@
 # Documentos locales y resultados del anonimizador
 /md_limpios/
+/documentos_anonimizados/
 /prueba.md
 *.bak
+certificado_auditoria_*.md
+correspondencias_seudonimos_*.json
+
+# PyInstaller y compilaciones
+build/
+dist/
+*.spec
+
+# Configuraciones de usuario locales
+foca_config.json
 
 # Python y entornos locales
 __pycache__/
@@ -20,3 +31,4 @@ venv/
 # Ficheros del sistema
 Thumbs.db
 .DS_Store
+

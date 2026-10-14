@@ -1,129 +1,440 @@
 """
-gui.py - Interfaz gráfica de usuario en Tkinter para anonimizar y limpiar archivos Markdown en local.
+gui.py - Interfaz gráfica de usuario moderna para FOCA v2.0.
+Limpiador y Anonimizador Local de Documentos (Markdown, PDF, Word, TXT).
+100% Local, Offline y Seguro. Soporta Drag & Drop, Modo Oscuro, Seudonimización y Certificados SHA-256.
 """
 
+import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 
-from sanitizer import MarkdownSanitizer, SanitizeResult
+from sanitizer import MarkdownSanitizer, SanitizeResult, ChangeLogItem
+from audit_report import AuditReporter
+import file_handlers
+
+try:
+    import windnd
+    HAS_WINDND = True
+except ImportError:
+    HAS_WINDND = False
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(APP_DIR, "foca_config.json")
+APP_VERSION = "2.0"
 
 
 class MarkdownSanitizerGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Limpiador y Anonimizador de Markdown (100% Local / Offline)")
-        self.root.geometry("980x740")
-        self.root.minsize(800, 600)
+        self.root.title(f"FOCA v{APP_VERSION} - Limpiador y Anonimizador Local de Documentos")
+        self.root.geometry("1100x800")
+        self.root.minsize(900, 660)
 
-        # Configurar estilos visuales
-        self.style = ttk.Style()
-        self.style.theme_use("clam")
-        
-        # Paleta de colores sobria y moderna
-        self.root.configure(bg="#f4f6f9")
-        self.style.configure("TFrame", background="#f4f6f9")
-        self.style.configure("TLabelframe", background="#f4f6f9", font=("Segoe UI", 10, "bold"))
-        self.style.configure("TLabelframe.Label", background="#f4f6f9", foreground="#1e293b")
-        self.style.configure("TLabel", background="#f4f6f9", font=("Segoe UI", 9), foreground="#334155")
-        self.style.configure("TButton", font=("Segoe UI", 9, "bold"), padding=5)
-        self.style.configure("Primary.TButton", font=("Segoe UI", 10, "bold"), background="#2563eb", foreground="#ffffff")
-        self.style.map("Primary.TButton", background=[("active", "#1d4ed8")])
-        self.style.configure("TCheckbutton", background="#f4f6f9", font=("Segoe UI", 9))
-        self.style.configure("TRadiobutton", background="#f4f6f9", font=("Segoe UI", 9))
+        # Centrar ventana en pantalla
+        self._center_window(self.root, 1100, 800)
 
-        # Estado interno
+        # Cargar favicon e iconos de la aplicación
+        self.logo_header_img: Optional[tk.PhotoImage] = None
+        self.logo_about_img: Optional[tk.PhotoImage] = None
+        self.logo_icon_img: Optional[tk.PhotoImage] = None
+        self._load_app_icons()
+
+        # Estado del tema visual (Claro / Oscuro)
+        self.dark_mode = False
+
+        # Estado interno de la app
         self.file_paths: List[str] = []
+        self.file_formats: Dict[str, str] = {}
         self.rule_vars: Dict[str, tk.BooleanVar] = {}
-        self.clean_mode_var = tk.StringVar(value="replace")
+        self.clean_mode_var = tk.StringVar(value="replace")  # 'replace', 'pseudonym', 'delete'
         self.custom_mask_var = tk.StringVar(value="")
         self.output_mode_var = tk.StringVar(value="new_folder")
-        self.output_dir_var = tk.StringVar(value=os.path.join(os.getcwd(), "md_limpios"))
+        default_out = os.path.join(os.getcwd(), "documentos_anonimizados")
+        self.output_dir_var = tk.StringVar(value=default_out)
         self.make_backup_var = tk.BooleanVar(value=True)
+        self.generate_audit_var = tk.BooleanVar(value=True)
+        self.export_pseudonyms_var = tk.BooleanVar(value=False)
+        self.is_processing = False
+        self.last_audit_report_path: Optional[str] = None
 
         self.sanitizer = MarkdownSanitizer()
 
         # Construir Interfaz
         self._build_ui()
 
-    def _build_ui(self):
-        # Header
-        header_frame = tk.Frame(self.root, bg="#1e293b", padx=16, pady=12)
-        header_frame.pack(fill=tk.X)
+        # Configurar estilos de tema (Claro por defecto)
+        self._apply_theme()
 
-        title_lbl = tk.Label(
-            header_frame,
-            text="🛡️ Limpiador y Anonimizador de Archivos Markdown",
-            font=("Segoe UI", 14, "bold"),
-            fg="#ffffff",
-            bg="#1e293b",
+        # Habilitar Drag & Drop nativo en Windows
+        self._setup_drag_and_drop()
+
+        # Cargar configuración guardada
+        self._load_config()
+
+        # Atajos de teclado globales
+        self._bind_shortcuts()
+
+        # Guardar configuración al salir
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _center_window(self, win: tk.Tk | tk.Toplevel, w: int, h: int):
+        win.update_idletasks()
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        x = max(0, int((sw - w) / 2))
+        y = max(0, int((sh - h) / 2) - 25)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _load_app_icons(self):
+        """Carga el icono y favicon del logo de la foca."""
+        ico_path = os.path.join(APP_DIR, "foca-logo.ico")
+        png_64 = os.path.join(APP_DIR, "foca-logo-64.png")
+        png_48 = os.path.join(APP_DIR, "foca-logo-48.png")
+        png_128 = os.path.join(APP_DIR, "foca-logo-128.png")
+
+        if os.path.exists(ico_path):
+            try:
+                self.root.iconbitmap(ico_path)
+            except Exception:
+                pass
+
+        icon_source = png_64 if os.path.exists(png_64) else png_48
+        if os.path.exists(icon_source):
+            try:
+                self.logo_icon_img = tk.PhotoImage(file=icon_source)
+                self.root.iconphoto(True, self.logo_icon_img)
+            except Exception:
+                pass
+
+        if os.path.exists(png_48):
+            try:
+                self.logo_header_img = tk.PhotoImage(file=png_48)
+            except Exception:
+                pass
+        elif os.path.exists(png_64):
+            try:
+                self.logo_header_img = tk.PhotoImage(file=png_64)
+            except Exception:
+                pass
+
+        if os.path.exists(png_128):
+            try:
+                self.logo_about_img = tk.PhotoImage(file=png_128)
+            except Exception:
+                pass
+
+    def _setup_drag_and_drop(self):
+        """Configura el arrastrar y soltar (Drag & Drop) nativo de Windows."""
+        if HAS_WINDND:
+            try:
+                def _on_drop(files):
+                    decoded_files = []
+                    for f in files:
+                        if isinstance(f, bytes):
+                            f = f.decode("utf-8", errors="replace")
+                        decoded_files.append(os.path.normpath(f))
+                    self._process_incoming_files_list(decoded_files)
+
+                windnd.hook_dropfiles(self.root, func=_on_drop)
+            except Exception:
+                pass
+
+    def _apply_theme(self):
+        """Aplica la paleta de colores según el modo Claro u Oscuro."""
+        self.style = ttk.Style()
+        self.style.theme_use("clam")
+
+        if self.dark_mode:
+            bg_main = "#0f172a"       # Slate 900
+            bg_card = "#1e293b"       # Slate 800
+            fg_main = "#f8fafc"       # Slate 50
+            fg_sub = "#94a3b8"        # Slate 400
+            border_c = "#334155"      # Slate 700
+            btn_bg = "#334155"
+            btn_fg = "#f8fafc"
+            tree_bg = "#1e293b"
+            tree_fg = "#f8fafc"
+            head_bg = "#030712"
+            self.btn_theme.config(text="☀️ Modo Claro", bg="#334155", fg="#f8fafc")
+        else:
+            bg_main = "#f1f5f9"       # Slate 100
+            bg_card = "#ffffff"       # Blanco
+            fg_main = "#0f172a"       # Slate 900
+            fg_sub = "#475569"        # Slate 600
+            border_c = "#cbd5e1"      # Slate 300
+            btn_bg = "#e2e8f0"
+            btn_fg = "#0f172a"
+            tree_bg = "#ffffff"
+            tree_fg = "#0f172a"
+            head_bg = "#0b192c"
+            self.btn_theme.config(text="🌙 Modo Oscuro", bg="#1e293b", fg="#f8fafc")
+
+        self.root.configure(bg=bg_main)
+        self.main_paned.configure(style="TPanedwindow")
+
+        # TTK Styles
+        self.style.configure("TFrame", background=bg_main)
+        self.style.configure("TLabelframe", background=bg_main, font=("Segoe UI", 10, "bold"))
+        self.style.configure("TLabelframe.Label", background=bg_main, foreground=fg_main)
+        self.style.configure("TLabel", background=bg_main, font=("Segoe UI", 9), foreground=fg_main)
+
+        self.style.configure("TCheckbutton", background=bg_main, foreground=fg_main, font=("Segoe UI", 9))
+        self.style.configure("TRadiobutton", background=bg_main, foreground=fg_main, font=("Segoe UI", 9))
+
+        self.style.configure(
+            "TButton",
+            font=("Segoe UI", 9),
+            padding=(6, 4),
+            background=btn_bg,
+            foreground=btn_fg
         )
-        title_lbl.pack(anchor="w")
+        self.style.map("TButton", background=[("active", "#0284c7" if self.dark_mode else "#cbd5e1")])
 
-        sub_lbl = tk.Label(
-            header_frame,
-            text="Procesamiento 100% en local y offline sin envío de datos ni uso de LLMs externos.",
+        self.style.configure(
+            "Primary.TButton",
+            font=("Segoe UI", 10, "bold"),
+            padding=(10, 6),
+            background="#0284c7",
+            foreground="#ffffff"
+        )
+        self.style.map("Primary.TButton", background=[("active", "#0369a1"), ("disabled", "#64748b")])
+
+        self.style.configure(
+            "Secondary.TButton",
+            font=("Segoe UI", 9, "bold"),
+            padding=(8, 5),
+            background="#334155" if not self.dark_mode else "#475569",
+            foreground="#ffffff"
+        )
+
+        self.style.configure(
+            "Preset.TButton",
+            font=("Segoe UI", 8),
+            padding=(4, 2),
+            background="#1e293b" if self.dark_mode else "#e0f2fe",
+            foreground="#38bdf8" if self.dark_mode else "#0369a1"
+        )
+
+        self.style.configure(
+            "Treeview",
+            font=("Segoe UI", 9),
+            rowheight=24,
+            background=tree_bg,
+            foreground=tree_fg,
+            fieldbackground=tree_bg
+        )
+        self.style.configure(
+            "Treeview.Heading",
+            font=("Segoe UI", 9, "bold"),
+            background="#334155" if self.dark_mode else "#e2e8f0",
+            foreground="#ffffff" if self.dark_mode else "#1e293b"
+        )
+        self.style.map("Treeview", background=[("selected", "#0284c7")], foreground=[("selected", "#ffffff")])
+
+        # Actualizar widgets de tkinter estándar
+        self.bottom_frame.configure(bg=bg_card if self.dark_mode else "#e2e8f0")
+        self.action_row.configure(bg=bg_card if self.dark_mode else "#e2e8f0")
+        self.status_lbl.configure(
+            bg=bg_card if self.dark_mode else "#e2e8f0",
+            fg=fg_main
+        )
+        self.rules_canvas.configure(bg=bg_main)
+
+    def _toggle_theme(self):
+        self.dark_mode = not self.dark_mode
+        self._apply_theme()
+
+    def _build_ui(self):
+        # =========================================================================
+        # 1. HEADER CON LOGO DE LA FOCA, BRANDING Y SELECTOR DE TEMA
+        # =========================================================================
+        self.header_frame = tk.Frame(self.root, bg="#0b192c", padx=16, pady=10)
+        self.header_frame.pack(fill=tk.X)
+
+        header_content = tk.Frame(self.header_frame, bg="#0b192c")
+        header_content.pack(fill=tk.X)
+
+        brand_left = tk.Frame(header_content, bg="#0b192c")
+        brand_left.pack(side=tk.LEFT, fill=tk.Y)
+
+        if self.logo_header_img:
+            logo_lbl = tk.Label(brand_left, image=self.logo_header_img, bg="#0b192c")
+            logo_lbl.pack(side=tk.LEFT, padx=(0, 12))
+
+        titles_box = tk.Frame(brand_left, bg="#0b192c")
+        titles_box.pack(side=tk.LEFT, anchor="w")
+
+        title_row = tk.Frame(titles_box, bg="#0b192c")
+        title_row.pack(anchor="w")
+
+        main_title = tk.Label(
+            title_row,
+            text="FOCA",
+            font=("Segoe UI", 16, "bold"),
+            fg="#38bdf8",
+            bg="#0b192c",
+        )
+        main_title.pack(side=tk.LEFT)
+
+        version_badge = tk.Label(
+            title_row,
+            text=f"v{APP_VERSION}",
+            font=("Segoe UI", 8, "bold"),
+            fg="#0b192c",
+            bg="#38bdf8",
+            padx=5,
+            pady=1
+        )
+        version_badge.pack(side=tk.LEFT, padx=(6, 8))
+
+        privacy_badge = tk.Label(
+            title_row,
+            text="🛡️ 100% OFFLINE & LOCAL",
+            font=("Segoe UI", 8, "bold"),
+            fg="#4ade80",
+            bg="#132f4c",
+            padx=6,
+            pady=1
+        )
+        privacy_badge.pack(side=tk.LEFT)
+
+        format_badge = tk.Label(
+            title_row,
+            text="📄 MD • DOCX • PDF • TXT",
+            font=("Segoe UI", 8, "bold"),
+            fg="#fcd34d",
+            bg="#1e293b",
+            padx=6,
+            pady=1
+        )
+        format_badge.pack(side=tk.LEFT, padx=(6, 0))
+
+        sub_title = tk.Label(
+            titles_box,
+            text="Limpiador, Anonimizador y Sanitizador Inteligente de Documentos",
             font=("Segoe UI", 9),
             fg="#94a3b8",
-            bg="#1e293b",
+            bg="#0b192c",
         )
-        sub_lbl.pack(anchor="w")
+        sub_title.pack(anchor="w", pady=(1, 0))
 
-        # Contenedor Principal (2 columnas: Izquierda=Archivos y Opciones, Derecha=Reglas y Previa)
-        main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
-        main_paned.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
+        # Contenedor derecho: Acciones del header
+        header_actions = tk.Frame(header_content, bg="#0b192c")
+        header_actions.pack(side=tk.RIGHT, anchor="e", pady=4)
 
-        left_frame = ttk.Frame(main_paned)
-        right_frame = ttk.Frame(main_paned)
-        main_paned.add(left_frame, weight=3)
-        main_paned.add(right_frame, weight=2)
+        self.btn_theme = tk.Button(
+            header_actions,
+            text="🌙 Modo Oscuro",
+            font=("Segoe UI", 8, "bold"),
+            bg="#1e293b",
+            fg="#f8fafc",
+            activebackground="#334155",
+            activeforeground="#ffffff",
+            bd=0,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self._toggle_theme,
+        )
+        self.btn_theme.pack(side=tk.RIGHT, padx=4)
 
-        # --- COLUMNA IZQUIERDA ---
-        # 1. Selección de Archivos
-        files_group = ttk.LabelFrame(left_frame, text=" 1. Archivos Markdown (.md) a Procesar ")
+        btn_about = tk.Button(
+            header_actions,
+            text="🦭 Acerca de",
+            font=("Segoe UI", 8, "bold"),
+            bg="#1e293b",
+            fg="#f8fafc",
+            activebackground="#334155",
+            activeforeground="#ffffff",
+            bd=0,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self._show_about_dialog,
+        )
+        btn_about.pack(side=tk.RIGHT, padx=4)
+
+        # =========================================================================
+        # 2. CONTENEDOR PRINCIPAL DIVIDIDO
+        # =========================================================================
+        self.main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        self.main_paned.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
+
+        left_frame = ttk.Frame(self.main_paned)
+        right_frame = ttk.Frame(self.main_paned)
+        self.main_paned.add(left_frame, weight=3)
+        self.main_paned.add(right_frame, weight=2)
+
+        # =========================================================================
+        # COLUMNA IZQUIERDA: ARCHIVOS Y DESTINO
+        # =========================================================================
+        files_group = ttk.LabelFrame(left_frame, text=" 1. Documentos a Procesar (Arrastra y suelta archivos aquí) ")
         files_group.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         btn_row = ttk.Frame(files_group)
         btn_row.pack(fill=tk.X, padx=8, pady=6)
 
-        ttk.Button(btn_row, text="📄 Añadir Archivos", command=self._add_files).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="📁 Añadir Carpeta", command=self._add_folder).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="🗑️ Limpiar Lista", command=self._clear_files).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_row, text="➕ Añadir Archivos", command=self._add_files).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_row, text="📁 Añadir Carpeta", command=self._add_folder).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_row, text="📋 Pegar Rutas (Ctrl+V)", command=self._paste_paths).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_row, text="🗑️ Limpiar", command=self._clear_files).pack(side=tk.RIGHT, padx=2)
 
-        # Treeview para listado de archivos
-        columns = ("name", "changes", "status")
-        self.file_tree = ttk.Treeview(files_group, columns=columns, show="headings", selectmode="browse", height=9)
+        # Treeview de archivos
+        tree_frame = ttk.Frame(files_group)
+        tree_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
+
+        columns = ("format", "name", "size", "changes", "status")
+        self.file_tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended", height=10)
+        self.file_tree.heading("format", text="Tipo", anchor="center")
         self.file_tree.heading("name", text="Archivo / Ruta", anchor="w")
+        self.file_tree.heading("size", text="Tamaño", anchor="center")
         self.file_tree.heading("changes", text="Coincidencias", anchor="center")
         self.file_tree.heading("status", text="Estado", anchor="center")
-        self.file_tree.column("name", width=300, anchor="w")
-        self.file_tree.column("changes", width=90, anchor="center")
+
+        self.file_tree.column("format", width=55, anchor="center")
+        self.file_tree.column("name", width=310, anchor="w")
+        self.file_tree.column("size", width=65, anchor="center")
+        self.file_tree.column("changes", width=95, anchor="center")
         self.file_tree.column("status", width=90, anchor="center")
 
-        tree_scroll = ttk.Scrollbar(files_group, orient=tk.VERTICAL, command=self.file_tree.yview)
-        self.file_tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll_y = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.file_tree.yview)
+        tree_scroll_x = ttk.Scrollbar(tree_frame, orient=tk.HORIZONTAL, command=self.file_tree.xview)
+        self.file_tree.configure(yscrollcommand=tree_scroll_y.set, xscrollcommand=tree_scroll_x.set)
 
-        self.file_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=(0, 8))
-        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=(0, 8))
+        self.file_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        tree_scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        tree_scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.file_tree.bind("<Double-1>", lambda e: self._show_preview())
+        self.file_tree.bind("<Return>", lambda e: self._show_preview())
+        self.file_tree.bind("<Delete>", lambda e: self._remove_selected_files())
+        self._build_treeview_context_menu()
+
+        tip_txt = "💡 Soporta .md, .txt, .docx y .pdf. Haz doble clic o pulsa '👁️ Vista Previa' para comparar el antes y después."
+        ttk.Label(files_group, text=tip_txt, font=("Segoe UI", 8), foreground="#64748b").pack(anchor="w", padx=8, pady=(0, 6))
 
         # 2. Destino de los Archivos
-        dest_group = ttk.LabelFrame(left_frame, text=" 2. Destino de Guardado ")
+        dest_group = ttk.LabelFrame(left_frame, text=" 2. Destino de Guardado y Auditoría ")
         dest_group.pack(fill=tk.X, padx=4, pady=6)
 
         r1 = ttk.Radiobutton(
             dest_group,
-            text="Guardar en nueva carpeta:",
+            text="Guardar en nueva carpeta (Recomendado - Conserva originales):",
             variable=self.output_mode_var,
             value="new_folder",
             command=self._on_dest_mode_change,
         )
-        r1.pack(anchor="w", padx=8, pady=(4, 2))
+        r1.pack(anchor="w", padx=8, pady=(6, 2))
 
         dir_sel_row = ttk.Frame(dest_group)
-        dir_sel_row.pack(fill=tk.X, padx=24, pady=2)
+        dir_sel_row.pack(fill=tk.X, padx=26, pady=2)
         self.txt_out_dir = ttk.Entry(dir_sel_row, textvariable=self.output_dir_var)
         self.txt_out_dir.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.btn_browse_dir = ttk.Button(dir_sel_row, text="Explorar...", command=self._browse_output_dir)
@@ -133,107 +444,346 @@ class MarkdownSanitizerGUI:
 
         r2 = ttk.Radiobutton(
             dest_group,
-            text="Sobrescribir archivos originales",
+            text="Sobrescribir archivos originales directamente",
             variable=self.output_mode_var,
             value="overwrite",
             command=self._on_dest_mode_change,
         )
-        r2.pack(anchor="w", padx=8, pady=(4, 2))
+        r2.pack(anchor="w", padx=8, pady=(6, 2))
 
         self.chk_backup = ttk.Checkbutton(
             dest_group,
-            text="Crear copia de seguridad (.bak) antes de sobrescribir",
+            text="Crear copia de seguridad automática (.bak) antes de sobrescribir",
             variable=self.make_backup_var,
         )
-        self.chk_backup.pack(anchor="w", padx=24, pady=(0, 6))
+        self.chk_backup.pack(anchor="w", padx=26, pady=(0, 4))
 
-        # --- COLUMNA DERECHA ---
-        # 3. Reglas de Detección
-        rules_group = ttk.LabelFrame(right_frame, text=" 3. Reglas de Detección y Eliminación ")
+        # Opciones de Certificado RGPD
+        self.chk_audit = ttk.Checkbutton(
+            dest_group,
+            text="📜 Generar Certificado de Auditoría SHA-256 (RGPD / LOPD)",
+            variable=self.generate_audit_var,
+        )
+        self.chk_audit.pack(anchor="w", padx=8, pady=(4, 8))
+
+        # =========================================================================
+        # COLUMNA DERECHA: REGLAS Y MODO DE ANONIMIZACIÓN
+        # =========================================================================
+        rules_group = ttk.LabelFrame(right_frame, text=" 3. Reglas de Detección y Anonimización ")
         rules_group.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        canvas = tk.Canvas(rules_group, bg="#f4f6f9", highlightthickness=0)
-        rules_scrollbar = ttk.Scrollbar(rules_group, orient="vertical", command=canvas.yview)
-        rules_scroll_frame = ttk.Frame(canvas)
+        preset_bar = ttk.Frame(rules_group)
+        preset_bar.pack(fill=tk.X, padx=6, pady=(4, 2))
 
-        rules_scroll_frame.bind(
+        ttk.Label(preset_bar, text="Perfiles:", font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(preset_bar, text="🛡️ Recomendado", style="Preset.TButton", command=lambda: self._apply_preset("recommended")).pack(side=tk.LEFT, padx=1)
+        ttk.Button(preset_bar, text="🔒 Máximo", style="Preset.TButton", command=lambda: self._apply_preset("maximum")).pack(side=tk.LEFT, padx=1)
+        ttk.Button(preset_bar, text="⚡ Básico", style="Preset.TButton", command=lambda: self._apply_preset("basic")).pack(side=tk.LEFT, padx=1)
+        ttk.Button(preset_bar, text="👮 Policial/Electoral", style="Preset.TButton", command=lambda: self._apply_preset("electoral_police")).pack(side=tk.LEFT, padx=1)
+        ttk.Button(preset_bar, text="✓ Todas", style="Preset.TButton", command=self._select_all_rules).pack(side=tk.RIGHT, padx=1)
+        ttk.Button(preset_bar, text="✗ Ninguna", style="Preset.TButton", command=self._deselect_all_rules).pack(side=tk.RIGHT, padx=1)
+
+        self.rules_canvas = tk.Canvas(rules_group, highlightthickness=0)
+        rules_scrollbar = ttk.Scrollbar(rules_group, orient="vertical", command=self.rules_canvas.yview)
+        self.rules_scroll_frame = ttk.Frame(self.rules_canvas)
+
+        self.rules_scroll_frame.bind(
             "<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+            lambda e: self.rules_canvas.configure(scrollregion=self.rules_canvas.bbox("all"))
         )
 
-        canvas.create_window((0, 0), window=rules_scroll_frame, anchor="nw")
-        canvas.configure(yscrollcommand=rules_scrollbar.set)
+        self.rules_canvas.create_window((0, 0), window=self.rules_scroll_frame, anchor="nw")
+        self.rules_canvas.configure(yscrollcommand=rules_scrollbar.set)
 
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 0), pady=4)
+        def _on_mousewheel(event):
+            self.rules_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        self.rules_canvas.bind_all("<MouseWheel>", lambda event: _on_mousewheel(event) if str(self.root.focus_get()).startswith(str(self.rules_canvas)) else None)
+
+        self.rules_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 0), pady=4)
         rules_scrollbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 4), pady=4)
 
-        for rule_id, rule in self.sanitizer.rules.items():
+        for rule_id in self.sanitizer.RULE_ORDER:
+            rule = self.sanitizer.rules[rule_id]
             var = tk.BooleanVar(value=rule.enabled)
             self.rule_vars[rule_id] = var
+
+            rule_card = ttk.Frame(self.rules_scroll_frame, padding=(2, 2))
+            rule_card.pack(fill=tk.X, padx=4, anchor="w")
+
             chk = ttk.Checkbutton(
-                rules_scroll_frame,
+                rule_card,
                 text=f"{rule.name}",
                 variable=var,
             )
-            chk.pack(anchor="w", pady=(4, 0))
-            desc_lbl = ttk.Label(rules_scroll_frame, text=f"   ℹ️ {rule.description}", font=("Segoe UI", 8), foreground="#64748b", wraplength=350)
-            desc_lbl.pack(anchor="w", pady=(0, 2))
+            chk.pack(anchor="w")
 
-        # 4. Modo de Limpieza / Reemplazo
-        mode_group = ttk.LabelFrame(right_frame, text=" 4. Acción de Limpieza ")
+            desc_lbl = ttk.Label(
+                rule_card,
+                text=f"   ℹ️ {rule.description}",
+                font=("Segoe UI", 8),
+                foreground="#64748b",
+                wraplength=370
+            )
+            desc_lbl.pack(anchor="w")
+
+        # 4. Modo de Limpieza y Seudonimización
+        mode_group = ttk.LabelFrame(right_frame, text=" 4. Modo de Anonimización ")
         mode_group.pack(fill=tk.X, padx=4, pady=4)
 
         ttk.Radiobutton(
             mode_group,
-            text="Sustituir por etiquetas (ej. [EMAIL_ELIMINADO], [ID_ELIMINADO])",
+            text="🏷️ Sustituir por etiquetas de tipo (ej. [EMAIL_ELIMINADO], [DNI_ELIMINADO])",
             variable=self.clean_mode_var,
             value="replace",
         ).pack(anchor="w", padx=8, pady=2)
 
         ttk.Radiobutton(
             mode_group,
-            text="Eliminar totalmente (dejar el espacio en blanco o borrar el dato)",
+            text="🎭 Seudonimización Consistente (ej. [PERSONA_1], [PERSONA_2], conserva narrativa)",
+            variable=self.clean_mode_var,
+            value="pseudonym",
+        ).pack(anchor="w", padx=8, pady=2)
+
+        pseudo_box = ttk.Frame(mode_group)
+        pseudo_box.pack(fill=tk.X, padx=26, pady=(0, 2))
+        ttk.Checkbutton(
+            pseudo_box,
+            text="Exportar tabla de correspondencias JSON (para trazabilidad autorizada)",
+            variable=self.export_pseudonyms_var,
+        ).pack(anchor="w")
+
+        ttk.Radiobutton(
+            mode_group,
+            text="🗑️ Eliminar totalmente el dato sensible (borrado completo)",
             variable=self.clean_mode_var,
             value="delete",
         ).pack(anchor="w", padx=8, pady=2)
 
-        mask_row = ttk.Frame(mode_group)
-        mask_row.pack(fill=tk.X, padx=8, pady=(4, 6))
-        ttk.Label(mask_row, text="Máscara personalizada (opcional):").pack(side=tk.LEFT)
-        ttk.Entry(mask_row, textvariable=self.custom_mask_var, width=18).pack(side=tk.LEFT, padx=4)
+        mask_box = ttk.Frame(mode_group)
+        mask_box.pack(fill=tk.X, padx=8, pady=(4, 6))
+
+        ttk.Label(mask_box, text="Máscara única (opcional):").pack(side=tk.LEFT)
+        self.entry_mask = ttk.Entry(mask_box, textvariable=self.custom_mask_var, width=14)
+        self.entry_mask.pack(side=tk.LEFT, padx=4)
+
+        for chip_text in ["[REDACTADO]", "[CONFIDENCIAL]", "████████"]:
+            btn_chip = tk.Button(
+                mask_box,
+                text=chip_text,
+                font=("Segoe UI", 7),
+                bg="#e2e8f0",
+                fg="#1e293b",
+                bd=0,
+                padx=4,
+                pady=1,
+                cursor="hand2",
+                command=lambda ct=chip_text: self.custom_mask_var.set(ct)
+            )
+            btn_chip.pack(side=tk.LEFT, padx=2)
 
         # 5. Palabras / Términos personalizados
         custom_group = ttk.LabelFrame(right_frame, text=" 5. Términos o Nombres Específicos (Opcional) ")
         custom_group.pack(fill=tk.X, padx=4, pady=4)
 
-        ttk.Label(custom_group, text="Escribe palabras/nombres a eliminar (separados por comas):", font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=2)
+        ttk.Label(
+            custom_group,
+            text="Escribe palabras, proyectos o nombres clave a borrar (separados por comas):",
+            font=("Segoe UI", 8),
+            foreground="#64748b"
+        ).pack(anchor="w", padx=8, pady=(2, 1))
+
         self.txt_custom_words = ttk.Entry(custom_group)
         self.txt_custom_words.pack(fill=tk.X, padx=8, pady=(0, 6))
 
-        # --- SECCIÓN INFERIOR: BOTONES Y PROGRESO ---
-        bottom_frame = tk.Frame(self.root, bg="#e2e8f0", padx=12, pady=10)
-        bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
+        # =========================================================================
+        # 3. BARRA INFERIOR: ESTADO, PROGRESO Y BOTONES PRINCIPALES
+        # =========================================================================
+        self.bottom_frame = tk.Frame(self.root, bg="#e2e8f0", padx=14, pady=10)
+        self.bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
 
-        self.progress_bar = ttk.Progressbar(bottom_frame, mode="determinate")
+        self.progress_bar = ttk.Progressbar(self.bottom_frame, mode="determinate")
         self.progress_bar.pack(fill=tk.X, pady=(0, 6))
 
-        action_row = tk.Frame(bottom_frame, bg="#e2e8f0")
-        action_row.pack(fill=tk.X)
+        self.action_row = tk.Frame(self.bottom_frame, bg="#e2e8f0")
+        self.action_row.pack(fill=tk.X)
 
-        self.status_lbl = tk.Label(action_row, text="Listo para procesar.", font=("Segoe UI", 9), bg="#e2e8f0", fg="#334155")
+        self.status_lbl = tk.Label(
+            self.action_row,
+            text="Listo. Añade o arrastra archivos para comenzar.",
+            font=("Segoe UI", 9),
+            bg="#e2e8f0",
+            fg="#1e293b"
+        )
         self.status_lbl.pack(side=tk.LEFT)
 
-        self.btn_preview = ttk.Button(action_row, text="👁️ Vista Previa (Archivo Seleccionado)", command=self._show_preview)
+        self.btn_preview = ttk.Button(
+            self.action_row,
+            text="👁️ Vista Previa (Diff)",
+            style="Secondary.TButton",
+            command=self._show_preview
+        )
         self.btn_preview.pack(side=tk.RIGHT, padx=4)
 
         self.btn_process = ttk.Button(
-            action_row,
-            text="🚀 PROCESAR ARCHIVOS",
+            self.action_row,
+            text="🚀 PROCESAR DOCUMENTOS",
             style="Primary.TButton",
             command=self._start_processing_thread,
         )
         self.btn_process.pack(side=tk.RIGHT, padx=4)
 
+    def _build_treeview_context_menu(self):
+        self.tree_menu = tk.Menu(self.root, tearoff=0)
+        self.tree_menu.add_command(label="👁️ Vista Previa Detallada", command=self._show_preview)
+        self.tree_menu.add_separator()
+        self.tree_menu.add_command(label="📂 Abrir Carpeta Contenedora", command=self._open_selected_file_folder)
+        self.tree_menu.add_command(label="📝 Abrir con Editor Predeterminado", command=self._open_selected_file_in_editor)
+        self.tree_menu.add_separator()
+        self.tree_menu.add_command(label="❌ Quitar de la Lista", command=self._remove_selected_files)
+
+        def _popup_menu(event):
+            item = self.file_tree.identify_row(event.y)
+            if item:
+                if item not in self.file_tree.selection():
+                    self.file_tree.selection_set(item)
+                self.tree_menu.post(event.x_root, event.y_root)
+
+        self.file_tree.bind("<Button-3>", _popup_menu)
+
+    def _bind_shortcuts(self):
+        self.root.bind("<Control-o>", lambda e: self._add_files())
+        self.root.bind("<Control-O>", lambda e: self._add_files())
+        self.root.bind("<Control-v>", lambda e: self._paste_paths())
+        self.root.bind("<Control-V>", lambda e: self._paste_paths())
+        self.root.bind("<Control-l>", lambda e: self._clear_files())
+        self.root.bind("<Control-L>", lambda e: self._clear_files())
+        self.root.bind("<Control-p>", lambda e: self._show_preview())
+        self.root.bind("<Control-P>", lambda e: self._show_preview())
+        self.root.bind("<F1>", lambda e: self._show_about_dialog())
+        self.root.bind("<Control-Return>", lambda e: self._start_processing_thread())
+
+    def _apply_preset(self, preset_name: str):
+        if preset_name in self.sanitizer.PRESETS:
+            active_ids = set(self.sanitizer.PRESETS[preset_name])
+            for r_id, var in self.rule_vars.items():
+                var.set(r_id in active_ids)
+            self._update_status_stats()
+
+    def _select_all_rules(self):
+        for var in self.rule_vars.values():
+            var.set(True)
+        self._update_status_stats()
+
+    def _deselect_all_rules(self):
+        for var in self.rule_vars.values():
+            var.set(False)
+        self._update_status_stats()
+
+    def _update_status_stats(self):
+        active_count = sum(1 for v in self.rule_vars.values() if v.get())
+        total_files = len(self.file_paths)
+        if not self.is_processing:
+            self.status_lbl.config(
+                text=f"{total_files} documento(s) cargado(s) | {active_count}/{len(self.rule_vars)} reglas activas"
+            )
+
+    # =========================================================================
+    # GESTIÓN Y ADICIÓN DE ARCHIVOS
+    # =========================================================================
+    def _process_incoming_files_list(self, file_list: List[str]):
+        """Procesa una lista de rutas (procedente de explorador, drag & drop o portapapeles)."""
+        added = 0
+        for target in file_list:
+            target = os.path.normpath(target)
+            if os.path.isfile(target):
+                if file_handlers.is_supported_file(target) and target not in self.file_paths:
+                    self.file_paths.append(target)
+                    ext = os.path.splitext(target)[1].upper().replace(".", "")
+                    size_kb = f"{max(1, os.path.getsize(target) // 1024)} KB"
+                    self.file_tree.insert("", tk.END, iid=target, values=(ext, target, size_kb, "-", "Pendiente"))
+                    added += 1
+            elif os.path.isdir(target):
+                for root_dir, _, files in os.walk(target):
+                    for f in files:
+                        full_p = os.path.normpath(os.path.join(root_dir, f))
+                        if file_handlers.is_supported_file(full_p) and full_p not in self.file_paths:
+                            self.file_paths.append(full_p)
+                            ext = os.path.splitext(full_p)[1].upper().replace(".", "")
+                            size_kb = f"{max(1, os.path.getsize(full_p) // 1024)} KB"
+                            self.file_tree.insert("", tk.END, iid=full_p, values=(ext, full_p, size_kb, "-", "Pendiente"))
+                            added += 1
+        if added > 0:
+            self._update_status_stats()
+
+    def _add_files(self):
+        files = filedialog.askopenfilenames(
+            title="Seleccionar Documentos",
+            filetypes=[
+                ("Documentos compatibles", "*.md;*.markdown;*.txt;*.docx;*.pdf;*.log;*.csv;*.json"),
+                ("Archivos Markdown (*.md)", "*.md;*.markdown"),
+                ("Documentos Word (*.docx)", "*.docx"),
+                ("Archivos PDF (*.pdf)", "*.pdf"),
+                ("Archivos de Texto (*.txt, *.log)", "*.txt;*.log"),
+                ("Todos los archivos", "*.*")
+            ],
+        )
+        if files:
+            self._process_incoming_files_list(list(files))
+
+    def _add_folder(self):
+        folder = filedialog.askdirectory(title="Seleccionar Carpeta con Documentos")
+        if folder:
+            self._process_incoming_files_list([folder])
+
+    def _paste_paths(self):
+        try:
+            clipboard_text = self.root.clipboard_get()
+        except Exception:
+            return
+        lines = [line.strip().strip('"\'') for line in clipboard_text.splitlines() if line.strip()]
+        self._process_incoming_files_list(lines)
+
+    def _remove_selected_files(self):
+        selected = self.file_tree.selection()
+        for item in selected:
+            if item in self.file_paths:
+                self.file_paths.remove(item)
+            self.file_tree.delete(item)
+        self._update_status_stats()
+
+    def _clear_files(self):
+        self.file_paths.clear()
+        for item in self.file_tree.get_children():
+            self.file_tree.delete(item)
+        self.progress_bar["value"] = 0
+        self._update_status_stats()
+
+    def _open_selected_file_folder(self):
+        selected = self.file_tree.selection()
+        if not selected:
+            return
+        fpath = selected[0]
+        folder = os.path.dirname(fpath)
+        if os.path.exists(folder):
+            if os.name == "nt":
+                subprocess.Popen(f'explorer /select,"{fpath}"')
+            else:
+                subprocess.Popen(["xdg-open", folder])
+
+    def _open_selected_file_in_editor(self):
+        selected = self.file_tree.selection()
+        if not selected:
+            return
+        fpath = selected[0]
+        if os.path.exists(fpath):
+            if os.name == "nt":
+                os.startfile(fpath)
+            else:
+                subprocess.Popen(["xdg-open", fpath])
+
+    # =========================================================================
+    # DESTINO DE GUARDADO
+    # =========================================================================
     def _on_dest_mode_change(self):
         is_new_folder = (self.output_mode_var.get() == "new_folder")
         if is_new_folder:
@@ -255,55 +805,20 @@ class MarkdownSanitizerGUI:
     def _open_output_dir(self):
         out_dir = self.output_dir_var.get().strip()
         if not out_dir:
-            out_dir = os.path.join(os.getcwd(), "md_limpios")
+            out_dir = os.path.join(os.getcwd(), "documentos_anonimizados")
         try:
             os.makedirs(out_dir, exist_ok=True)
             if os.name == "nt":
                 os.startfile(out_dir)
             else:
-                import subprocess
                 subprocess.Popen(["xdg-open", out_dir])
         except Exception as e:
             messagebox.showerror("Error al abrir carpeta", str(e))
 
-    def _add_files(self):
-        files = filedialog.askopenfilenames(
-            title="Seleccionar Archivos Markdown",
-            filetypes=[("Archivos Markdown", "*.md"), ("Todos los archivos", "*.*")],
-        )
-        if files:
-            for f in files:
-                norm_f = os.path.normpath(f)
-                if norm_f not in self.file_paths:
-                    self.file_paths.append(norm_f)
-                    self.file_tree.insert("", tk.END, iid=norm_f, values=(norm_f, "-", "Pendiente"))
-            self.status_lbl.config(text=f"{len(self.file_paths)} archivo(s) cargado(s).")
-
-    def _add_folder(self):
-        folder = filedialog.askdirectory(title="Seleccionar Carpeta con Archivos Markdown")
-        if folder:
-            added = 0
-            for root_dir, _, files in os.walk(folder):
-                for f in files:
-                    if f.lower().endswith(".md"):
-                        full_path = os.path.normpath(os.path.join(root_dir, f))
-                        if full_path not in self.file_paths:
-                            self.file_paths.append(full_path)
-                            self.file_tree.insert("", tk.END, iid=full_path, values=(full_path, "-", "Pendiente"))
-                            added += 1
-            self.status_lbl.config(text=f"Se añadieron {added} archivo(s) .md. Total: {len(self.file_paths)}")
-
-    def _clear_files(self):
-        self.file_paths.clear()
-        for item in self.file_tree.get_children():
-            self.file_tree.delete(item)
-        self.status_lbl.config(text="Lista vaciada.")
-        self.progress_bar["value"] = 0
-
     def _configure_sanitizer_from_ui(self) -> MarkdownSanitizer:
         mode = self.clean_mode_var.get()
         mask = self.custom_mask_var.get().strip() or None
-        san = MarkdownSanitizer(mode=mode, mask_tag=mask)
+        san = MarkdownSanitizer(mode=mode, mask_tag=mask, consistent_pseudonyms=(mode == "pseudonym"))
 
         for rule_id, var in self.rule_vars.items():
             san.set_rule_enabled(rule_id, var.get())
@@ -315,81 +830,211 @@ class MarkdownSanitizerGUI:
 
         return san
 
+    # =========================================================================
+    # VISTA PREVIA DETALLADA (DIFF CON SCROLL SINCRONIZADO)
+    # =========================================================================
     def _show_preview(self):
         selected_item = self.file_tree.selection()
         if not selected_item:
             if self.file_paths:
                 selected_item = [self.file_paths[0]]
             else:
-                messagebox.showwarning("Atención", "Por favor, selecciona un archivo de la lista para previsualizar.")
+                messagebox.showwarning("Atención", "Por favor, añade o selecciona un archivo de la lista para previsualizar.")
                 return
 
         file_path = selected_item[0]
         if not os.path.isfile(file_path):
-            messagebox.showerror("Error", f"No se pudo encontrar el archivo: {file_path}")
+            messagebox.showerror("Error", f"No se pudo encontrar el archivo:\n{file_path}")
             return
 
         try:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read()
+            content, doc_type = file_handlers.read_document_content(file_path)
         except Exception as e:
-            messagebox.showerror("Error al leer archivo", str(e))
+            messagebox.showerror("Error al leer archivo", f"No se pudo leer el archivo:\n{e}")
             return
 
         san = self._configure_sanitizer_from_ui()
         res = san.sanitize(content)
 
-        # Ventana de diálogo de vista previa
-        preview_win = tk.Toplevel(self.root)
-        preview_win.title(f"Vista Previa: {os.path.basename(file_path)}")
-        preview_win.geometry("900x560")
+        prev_win = tk.Toplevel(self.root)
+        prev_win.title(f"Vista Previa y Comparación: {os.path.basename(file_path)}")
+        prev_win.geometry("1000x660")
+        prev_win.minsize(820, 520)
+        self._center_window(prev_win, 1000, 660)
 
-        header_lbl = tk.Label(
-            preview_win,
-            text=f"Archivo: {file_path}\nCoincidencias encontradas: {res.total_changes}",
-            font=("Segoe UI", 10, "bold"),
-            pady=8,
+        if self.logo_icon_img:
+            prev_win.iconphoto(False, self.logo_icon_img)
+
+        # Header de la vista previa
+        prev_header = tk.Frame(prev_win, bg="#0f172a", padx=12, pady=10)
+        prev_header.pack(fill=tk.X)
+
+        title_prev_lbl = tk.Label(
+            prev_header,
+            text=f"📄 {os.path.basename(file_path)} [{doc_type.upper()}]",
+            font=("Segoe UI", 11, "bold"),
+            fg="#ffffff",
+            bg="#0f172a"
         )
-        header_lbl.pack(fill=tk.X)
+        title_prev_lbl.pack(anchor="w")
 
+        info_prev_lbl = tk.Label(
+            prev_header,
+            text=f"Ruta: {file_path} | Modificaciones encontradas: {res.total_changes}",
+            font=("Segoe UI", 8),
+            fg="#94a3b8",
+            bg="#0f172a"
+        )
+        info_prev_lbl.pack(anchor="w")
+
+        # Chips de categorías
         if res.matches_count:
-            details = " | ".join([f"{k}: {v}" for k, v in res.matches_count.items()])
-            tk.Label(preview_win, text=f"Detalles: {details}", fg="#2563eb", font=("Segoe UI", 9)).pack()
+            chips_frame = tk.Frame(prev_win, bg="#e2e8f0", padx=10, pady=4)
+            chips_frame.pack(fill=tk.X)
+            tk.Label(chips_frame, text="Detecciones:", font=("Segoe UI", 8, "bold"), bg="#e2e8f0", fg="#334155").pack(side=tk.LEFT, padx=(0, 4))
+            for cat_name, cnt in res.matches_count.items():
+                chip = tk.Label(
+                    chips_frame,
+                    text=f"{cat_name}: {cnt}",
+                    font=("Segoe UI", 8),
+                    bg="#bae6fd",
+                    fg="#0369a1",
+                    padx=6,
+                    pady=1
+                )
+                chip.pack(side=tk.LEFT, padx=2)
 
-        diff_paned = ttk.PanedWindow(preview_win, orient=tk.HORIZONTAL)
+        # PanedWindow: Original vs Limpio
+        diff_paned = ttk.PanedWindow(prev_win, orient=tk.HORIZONTAL)
         diff_paned.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
-        # Original
-        orig_frame = ttk.LabelFrame(diff_paned, text=" Original ")
-        txt_orig = tk.Text(orig_frame, wrap=tk.NONE, font=("Consolas", 10))
+        orig_frame = ttk.LabelFrame(diff_paned, text=" 📜 Contenido Original ")
+        txt_orig = tk.Text(orig_frame, wrap=tk.NONE, font=("Consolas", 10), bg="#fff1f2", fg="#1e293b")
         txt_orig.insert("1.0", content)
-        txt_orig.config(state=tk.DISABLED)
-        txt_orig.pack(fill=tk.BOTH, expand=True)
+        orig_scroll_y = ttk.Scrollbar(orig_frame, orient=tk.VERTICAL)
+        orig_scroll_x = ttk.Scrollbar(orig_frame, orient=tk.HORIZONTAL, command=txt_orig.xview)
+        txt_orig.configure(xscrollcommand=orig_scroll_x.set)
+
+        txt_orig.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        orig_scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        orig_scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
         diff_paned.add(orig_frame, weight=1)
 
-        # Limpio
-        clean_frame = ttk.LabelFrame(diff_paned, text=" Resultado Limpio ")
-        txt_clean = tk.Text(clean_frame, wrap=tk.NONE, font=("Consolas", 10), bg="#f8fafc")
+        clean_frame = ttk.LabelFrame(diff_paned, text=" ✨ Resultado Anonimizado ")
+        txt_clean = tk.Text(clean_frame, wrap=tk.NONE, font=("Consolas", 10), bg="#f0fdf4", fg="#1e293b")
         txt_clean.insert("1.0", res.cleaned_text)
-        txt_clean.config(state=tk.DISABLED)
-        txt_clean.pack(fill=tk.BOTH, expand=True)
+        clean_scroll_y = ttk.Scrollbar(clean_frame, orient=tk.VERTICAL)
+        clean_scroll_x = ttk.Scrollbar(clean_frame, orient=tk.HORIZONTAL, command=txt_clean.xview)
+        txt_clean.configure(xscrollcommand=clean_scroll_x.set)
+
+        txt_clean.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        clean_scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        clean_scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
         diff_paned.add(clean_frame, weight=1)
 
+        # Scroll sincronizado
+        def _sync_scroll(*args):
+            txt_orig.yview(*args)
+            txt_clean.yview(*args)
+
+        orig_scroll_y.config(command=_sync_scroll)
+        clean_scroll_y.config(command=_sync_scroll)
+
+        def _on_orig_yview(*args):
+            orig_scroll_y.set(*args)
+            clean_scroll_y.set(*args)
+            txt_clean.yview_moveto(args[0])
+
+        txt_orig.config(yscrollcommand=_on_orig_yview)
+
+        def _on_clean_yview(*args):
+            orig_scroll_y.set(*args)
+            clean_scroll_y.set(*args)
+            txt_orig.yview_moveto(args[0])
+
+        txt_clean.config(yscrollcommand=_on_clean_yview)
+
+        # Resaltado visual
+        txt_orig.tag_configure("highlight_red", background="#fecdd3", foreground="#9f1239", font=("Consolas", 10, "bold"))
+        txt_clean.tag_configure("highlight_green", background="#bbf7d0", foreground="#166534", font=("Consolas", 10, "bold"))
+
+        for change in res.changes_log:
+            if change.original:
+                idx = "1.0"
+                while True:
+                    idx = txt_orig.search(change.original, idx, stopindex=tk.END)
+                    if not idx:
+                        break
+                    end_idx = f"{idx}+{len(change.original)}c"
+                    txt_orig.tag_add("highlight_red", idx, end_idx)
+                    idx = end_idx
+
+            if change.replacement:
+                idx = "1.0"
+                while True:
+                    idx = txt_clean.search(change.replacement, idx, stopindex=tk.END)
+                    if not idx:
+                        break
+                    end_idx = f"{idx}+{len(change.replacement)}c"
+                    txt_clean.tag_add("highlight_green", idx, end_idx)
+                    idx = end_idx
+
+        txt_orig.config(state=tk.DISABLED)
+        txt_clean.config(state=tk.DISABLED)
+
+        # Barra inferior de la vista previa
+        prev_bot_bar = tk.Frame(prev_win, bg="#e2e8f0", padx=10, pady=8)
+        prev_bot_bar.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def _copy_clean_text():
+            prev_win.clipboard_clear()
+            prev_win.clipboard_append(res.cleaned_text)
+            messagebox.showinfo("Copiado", "¡El texto limpio ha sido copiado al portapapeles!", parent=prev_win)
+
+        def _save_single_file():
+            save_path = filedialog.asksaveasfilename(
+                title="Guardar documento anonimizado como",
+                initialfile=f"anonimizado_{os.path.basename(file_path)}.md",
+                filetypes=[("Archivos Markdown", "*.md"), ("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")],
+                parent=prev_win
+            )
+            if save_path:
+                try:
+                    file_handlers.save_sanitized_document(save_path, res.cleaned_text, doc_type)
+                    messagebox.showinfo("Guardado", f"Documento guardado con éxito en:\n{save_path}", parent=prev_win)
+                except Exception as ex:
+                    messagebox.showerror("Error al guardar", str(ex), parent=prev_win)
+
+        ttk.Button(prev_bot_bar, text="📋 Copiar Texto Limpio", command=_copy_clean_text).pack(side=tk.LEFT, padx=4)
+        ttk.Button(prev_bot_bar, text="💾 Guardar Copia...", command=_save_single_file).pack(side=tk.LEFT, padx=4)
+        ttk.Button(prev_bot_bar, text="Cerrar", command=prev_win.destroy).pack(side=tk.RIGHT, padx=4)
+
+    # =========================================================================
+    # PROCESAMIENTO POR LOTES Y AUDITORÍA
+    # =========================================================================
     def _start_processing_thread(self):
         if not self.file_paths:
-            messagebox.showwarning("Atención", "No hay archivos en la lista para procesar.")
+            messagebox.showwarning("Atención", "No hay archivos en la lista para procesar.\nAñade o arrastra documentos primero.")
             return
 
-        # Desactivar botón mientras corre
+        active_rules = sum(1 for v in self.rule_vars.values() if v.get())
+        if active_rules == 0 and not self.txt_custom_words.get().strip():
+            messagebox.showwarning("Atención", "No has activado ninguna regla de anonimización.")
+            return
+
+        self.is_processing = True
         self.btn_process.config(state=tk.DISABLED)
         self.btn_preview.config(state=tk.DISABLED)
         threading.Thread(target=self._process_files, daemon=True).start()
 
     def _process_files(self):
+        start_time = time.time()
         san = self._configure_sanitizer_from_ui()
         out_mode = self.output_mode_var.get()
         out_dir = self.output_dir_var.get().strip()
         make_backup = self.make_backup_var.get()
+        generate_audit = self.generate_audit_var.get()
+        export_pseudonyms = self.export_pseudonyms_var.get()
 
         if out_mode == "new_folder" and not os.path.exists(out_dir):
             try:
@@ -399,84 +1044,274 @@ class MarkdownSanitizerGUI:
                 self.root.after(0, self._enable_buttons)
                 return
 
+        reporter = AuditReporter(mode=san.mode, mask=san.mask_tag) if generate_audit else None
         total_files = len(self.file_paths)
         total_redactions = 0
         summary_counts: Dict[str, int] = {}
 
         for idx, file_path in enumerate(self.file_paths):
             try:
-                with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                    content = f.read()
-
+                content, doc_type = file_handlers.read_document_content(file_path)
                 res: SanitizeResult = san.sanitize(content)
                 total_redactions += res.total_changes
 
                 for k, v in res.matches_count.items():
                     summary_counts[k] = summary_counts.get(k, 0) + v
 
-                # Determinar ruta de guardado
+                # Determinar ruta destino
                 if out_mode == "new_folder":
-                    # Conservar nombre del archivo
-                    filename = os.path.basename(file_path)
-                    dest_file = os.path.join(out_dir, filename)
-                    with open(dest_file, "w", encoding="utf-8") as f:
-                        f.write(res.cleaned_text)
+                    dest_file = os.path.join(out_dir, os.path.basename(file_path))
+                    saved_path = file_handlers.save_sanitized_document(dest_file, res.cleaned_text, doc_type)
                 else:
                     if make_backup:
                         shutil.copy2(file_path, file_path + ".bak")
-                    with open(file_path, "w", encoding="utf-8") as f:
-                        f.write(res.cleaned_text)
+                    saved_path = file_handlers.save_sanitized_document(file_path, res.cleaned_text, doc_type)
+
+                if reporter:
+                    reporter.add_entry(
+                        original_path=file_path,
+                        output_path=saved_path,
+                        original_content=content,
+                        cleaned_content=res.cleaned_text,
+                        res_matches=res.matches_count,
+                        total_changes=res.total_changes,
+                        status="OK"
+                    )
 
                 status_text = "Completado"
                 changes_text = f"{res.total_changes} cambios"
-
                 self.root.after(0, self._update_tree_item, file_path, changes_text, status_text)
 
             except Exception as e:
+                if reporter:
+                    reporter.add_entry(
+                        original_path=file_path,
+                        output_path="",
+                        original_content="",
+                        cleaned_content="",
+                        res_matches={},
+                        total_changes=0,
+                        status=f"Error: {e}"
+                    )
                 self.root.after(0, self._update_tree_item, file_path, "Error", str(e)[:15])
 
             progress = int(((idx + 1) / total_files) * 100)
             self.root.after(0, self._update_progress, progress, f"Procesando {idx+1}/{total_files}...")
 
-        # Finalizado
-        self.root.after(0, self._finish_processing, total_files, total_redactions, summary_counts, out_mode, out_dir)
+        # Generar Certificado de Auditoría SHA-256 si está marcado
+        report_path = None
+        if reporter:
+            try:
+                target_folder = out_dir if out_mode == "new_folder" else os.path.dirname(self.file_paths[0])
+                ts_str = time.strftime("%Y%m%d_%H%M%S")
+                report_path = os.path.join(target_folder, f"certificado_auditoria_foca_{ts_str}.md")
+                reporter.save_report(report_path)
+                self.last_audit_report_path = report_path
+            except Exception:
+                pass
+
+        # Exportar tabla de seudónimos si está marcado
+        if export_pseudonyms and san.pseudonym_map:
+            try:
+                target_folder = out_dir if out_mode == "new_folder" else os.path.dirname(self.file_paths[0])
+                ts_str = time.strftime("%Y%m%d_%H%M%S")
+                pseudo_path = os.path.join(target_folder, f"correspondencias_seudonimos_{ts_str}.json")
+                san.export_pseudonyms_json(pseudo_path)
+            except Exception:
+                pass
+
+        elapsed = round(time.time() - start_time, 2)
+        self.root.after(
+            0,
+            self._finish_processing,
+            total_files,
+            total_redactions,
+            summary_counts,
+            out_mode,
+            out_dir,
+            elapsed,
+            report_path
+        )
 
     def _update_tree_item(self, iid, changes, status):
         if self.file_tree.exists(iid):
-            self.file_tree.item(iid, values=(iid, changes, status))
+            current_vals = self.file_tree.item(iid, "values")
+            fmt_val = current_vals[0] if len(current_vals) > 0 else "DOC"
+            size_val = current_vals[2] if len(current_vals) > 2 else "-"
+            self.file_tree.item(iid, values=(fmt_val, iid, size_val, changes, status))
 
     def _update_progress(self, val, text):
         self.progress_bar["value"] = val
         self.status_lbl.config(text=text)
 
     def _enable_buttons(self):
+        self.is_processing = False
         self.btn_process.config(state=tk.NORMAL)
         self.btn_preview.config(state=tk.NORMAL)
 
-    def _finish_processing(self, total_files, total_redactions, summary_counts, out_mode, out_dir):
+    def _finish_processing(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path):
         self._enable_buttons()
-        self.status_lbl.config(text=f"Proceso finalizado. Total: {total_redactions} datos eliminados/redactados.")
+        self.status_lbl.config(text=f"✓ Proceso finalizado en {elapsed}s. Total: {total_redactions} datos anonimizados.")
+        self._show_completion_dialog(total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path)
 
-        detail_lines = [f"• {k}: {v}" for k, v in summary_counts.items()]
-        detail_msg = "\n".join(detail_lines) if detail_lines else "No se detectaron datos que coincidieran con las reglas."
+    def _show_completion_dialog(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path):
+        dlg = tk.Toplevel(self.root)
+        dlg.title("¡Proceso Completado con Éxito!")
+        dlg.geometry("540x460")
+        dlg.minsize(500, 420)
+        self._center_window(dlg, 540, 460)
 
-        dest_msg = f"Archivos guardados en: {out_dir}" if out_mode == "new_folder" else "Archivos sobrescritos in situ (con copias .bak)."
+        if self.logo_icon_img:
+            dlg.iconphoto(False, self.logo_icon_img)
 
-        full_msg = (
-            f"Se han procesado {total_files} archivo(s) Markdown con éxito.\n\n"
-            f"Total de modificaciones: {total_redactions}\n\n"
-            f"Desglose:\n{detail_msg}\n\n{dest_msg}"
-        )
+        m_head = tk.Frame(dlg, bg="#0b192c", padx=16, pady=12)
+        m_head.pack(fill=tk.X)
+
+        if self.logo_header_img:
+            lbl_m_logo = tk.Label(m_head, image=self.logo_header_img, bg="#0b192c")
+            lbl_m_logo.pack(side=tk.LEFT, padx=(0, 10))
+
+        head_txt = tk.Frame(m_head, bg="#0b192c")
+        head_txt.pack(side=tk.LEFT)
+        tk.Label(head_txt, text="¡Anonimización Completada!", font=("Segoe UI", 12, "bold"), fg="#38bdf8", bg="#0b192c").pack(anchor="w")
+        tk.Label(head_txt, text=f"{total_files} documento(s) procesados en {elapsed} segundos", font=("Segoe UI", 9), fg="#94a3b8", bg="#0b192c").pack(anchor="w")
+
+        body = tk.Frame(dlg, bg="#ffffff", padx=16, pady=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(body, text=f"Total de datos confidenciales anonimizados: {total_redactions}", font=("Segoe UI", 10, "bold"), fg="#0f172a", bg="#ffffff").pack(anchor="w", pady=(0, 6))
+
+        box_frame = tk.Frame(body, bg="#f8fafc", bd=1, relief=tk.SOLID)
+        box_frame.pack(fill=tk.BOTH, expand=True, pady=4)
+
+        txt_rep = tk.Text(box_frame, wrap=tk.WORD, font=("Segoe UI", 9), bg="#f8fafc", bd=0, padx=8, pady=6)
+        txt_rep.pack(fill=tk.BOTH, expand=True)
+
+        if summary_counts:
+            for cat, count in sorted(summary_counts.items(), key=lambda x: x[1], reverse=True):
+                txt_rep.insert(tk.END, f"• {cat}: {count} coincidencia(s)\n")
+        else:
+            txt_rep.insert(tk.END, "No se detectaron datos que coincidieran con las reglas activadas.\n")
+
+        dest_text = f"Documentos guardados en:\n{out_dir}" if out_mode == "new_folder" else "Archivos sobrescritos in situ (con copias .bak de respaldo)."
+        txt_rep.insert(tk.END, f"\nDestino:\n{dest_text}\n")
+
+        if report_path and os.path.exists(report_path):
+            txt_rep.insert(tk.END, f"\n📜 Certificado de Auditoría SHA-256:\n{report_path}\n")
+
+        txt_rep.config(state=tk.DISABLED)
+
+        bot_bar = tk.Frame(dlg, bg="#f1f5f9", padx=12, pady=10)
+        bot_bar.pack(fill=tk.X, side=tk.BOTTOM)
 
         if out_mode == "new_folder":
-            open_folder = messagebox.askyesno(
-                "¡Proceso Completado!",
-                f"{full_msg}\n\n¿Deseas abrir la carpeta de salida en el Explorador de Windows ahora?",
-            )
-            if open_folder:
-                self._open_output_dir()
-        else:
-            messagebox.showinfo("¡Proceso Completado!", full_msg)
+            ttk.Button(bot_bar, text="📂 Abrir Carpeta de Salida", style="Primary.TButton", command=self._open_output_dir).pack(side=tk.LEFT, padx=4)
+
+        if report_path and os.path.exists(report_path):
+            def _open_report():
+                if os.name == "nt":
+                    os.startfile(report_path)
+                else:
+                    subprocess.Popen(["xdg-open", report_path])
+            ttk.Button(bot_bar, text="📜 Ver Certificado", command=_open_report).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(bot_bar, text="Aceptar", command=dlg.destroy).pack(side=tk.RIGHT, padx=4)
+
+    def _show_about_dialog(self):
+        about_win = tk.Toplevel(self.root)
+        about_win.title("Acerca de FOCA")
+        about_win.geometry("540x480")
+        about_win.resizable(False, False)
+        self._center_window(about_win, 540, 480)
+
+        if self.logo_icon_img:
+            about_win.iconphoto(False, self.logo_icon_img)
+
+        top_f = tk.Frame(about_win, bg="#0b192c", pady=16)
+        top_f.pack(fill=tk.X)
+
+        if self.logo_about_img:
+            lbl_logo = tk.Label(top_f, image=self.logo_about_img, bg="#0b192c")
+            lbl_logo.pack()
+
+        tk.Label(top_f, text=f"FOCA v{APP_VERSION}", font=("Segoe UI", 16, "bold"), fg="#38bdf8", bg="#0b192c").pack(pady=(4, 0))
+        tk.Label(top_f, text="Limpiador y Anonimizador Local de Documentos Multi-formato", font=("Segoe UI", 9), fg="#94a3b8", bg="#0b192c").pack()
+
+        content_f = tk.Frame(about_win, bg="#ffffff", padx=20, pady=14)
+        content_f.pack(fill=tk.BOTH, expand=True)
+
+        desc = (
+            "FOCA es una herramienta de privacidad y sanitización diseñada para ejecutarse "
+            "100% en local y offline, sin realizar llamadas a APIs externas, sin telemetría "
+            "y sin enviar información personal a la nube o a LLMs.\n\n"
+            "✨ Novedades y Capacidades v2.0:\n"
+            "• Soporte multi-formato: Markdown (.md), Word (.docx), PDF (.pdf) y texto (.txt).\n"
+            "• Seudonimización consistente (PERSONA_1, PERSONA_2...) para preservar contexto.\n"
+            "• Certificados de auditoría y trazabilidad con huellas SHA-256 (RGPD / LOPD).\n"
+            "• Arrastrar y soltar nativo de Windows (Drag & Drop).\n"
+            "• Modo Oscuro y Modo Claro adaptables con un solo clic.\n"
+            "• Detección de DNI/NIE, IBAN, Seguridad Social, Matrículas, nombres, domicilios y teléfonos."
+        )
+        tk.Label(content_f, text=desc, font=("Segoe UI", 9), justify=tk.LEFT, wraplength=490, bg="#ffffff", fg="#334155").pack(anchor="w")
+
+        btn_close = ttk.Button(about_win, text="Cerrar", command=about_win.destroy)
+        btn_close.pack(pady=(0, 12))
+
+    def _load_config(self):
+        if not os.path.exists(CONFIG_FILE):
+            return
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            if "dark_mode" in data:
+                self.dark_mode = bool(data["dark_mode"])
+                self._apply_theme()
+            if "output_mode" in data and data["output_mode"] in ("new_folder", "overwrite"):
+                self.output_mode_var.set(data["output_mode"])
+            if "output_dir" in data and data["output_dir"]:
+                self.output_dir_var.set(data["output_dir"])
+            if "clean_mode" in data and data["clean_mode"] in ("replace", "pseudonym", "delete"):
+                self.clean_mode_var.set(data["clean_mode"])
+            if "custom_mask" in data:
+                self.custom_mask_var.set(data["custom_mask"])
+            if "make_backup" in data:
+                self.make_backup_var.set(bool(data["make_backup"]))
+            if "generate_audit" in data:
+                self.generate_audit_var.set(bool(data["generate_audit"]))
+            if "custom_words" in data:
+                self.txt_custom_words.insert(0, data["custom_words"])
+            if "rules" in data and isinstance(data["rules"], dict):
+                for r_id, val in data["rules"].items():
+                    if r_id in self.rule_vars:
+                        self.rule_vars[r_id].set(bool(val))
+
+            self._on_dest_mode_change()
+            self._update_status_stats()
+        except Exception:
+            pass
+
+    def _save_config(self):
+        try:
+            data = {
+                "dark_mode": self.dark_mode,
+                "output_mode": self.output_mode_var.get(),
+                "output_dir": self.output_dir_var.get(),
+                "clean_mode": self.clean_mode_var.get(),
+                "custom_mask": self.custom_mask_var.get(),
+                "make_backup": self.make_backup_var.get(),
+                "generate_audit": self.generate_audit_var.get(),
+                "custom_words": self.txt_custom_words.get(),
+                "rules": {r_id: var.get() for r_id, var in self.rule_vars.items()}
+            }
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def _on_close(self):
+        self._save_config()
+        self.root.destroy()
 
 
 def launch_gui():

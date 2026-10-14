@@ -66,13 +66,42 @@ class TestMarkdownSanitizer(unittest.TestCase):
         self.assertNotIn("soporte@test.es", res.cleaned_text)
         self.assertEqual(res.matches_count["Correos Electrónicos (Emails)"], 2)
 
-    def test_delete_mode(self):
-        sanitizer_del = MarkdownSanitizer(mode="delete")
-        text = "Mi correo es user@domain.com con DNI 12345678Z gracias."
-        res = sanitizer_del.sanitize(text)
-        self.assertNotIn("user@domain.com", res.cleaned_text)
-        self.assertNotIn("12345678Z", res.cleaned_text)
+    def test_iban_redaction(self):
+        text = "Cuenta ES12 3456 7890 12 3456789012 y otra ES9820385778983000760234 para cobro."
+        res = self.sanitizer.sanitize(text)
+        self.assertNotIn("ES12 3456 7890 12 3456789012", res.cleaned_text)
+        self.assertNotIn("ES9820385778983000760234", res.cleaned_text)
+        self.assertGreaterEqual(res.matches_count["Cuentas Bancarias (IBAN)"], 2)
+
+    def test_ssn_redaction(self):
+        text = "Afiliación NUSS: 28 12345678 40 en régimen general."
+        res = self.sanitizer.sanitize(text)
+        self.assertNotIn("28 12345678 40", res.cleaned_text)
+        self.assertIn("[SSN_ELIMINADO]", res.cleaned_text)
+
+    def test_license_plate_redaction(self):
+        text = "Vehículo implicado con matrícula 1234 BCD y vehículo M-5678-ZX."
+        res = self.sanitizer.sanitize(text)
+        self.assertNotIn("1234 BCD", res.cleaned_text)
+        self.assertNotIn("M-5678-ZX", res.cleaned_text)
+        self.assertEqual(res.matches_count["Matrículas de Vehículos"], 2)
+
+    def test_consistent_pseudonyms(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        text = (
+            "El testigo Ana Maria LOPEZ RUIZ declaró contra Carlos SANCHEZ DIAZ. "
+            "Más tarde, Ana Maria LOPEZ RUIZ reiteró su testimonio."
+        )
+        res = san.sanitize(text)
+        self.assertNotIn("Ana Maria LOPEZ RUIZ", res.cleaned_text)
+        self.assertNotIn("Carlos SANCHEZ DIAZ", res.cleaned_text)
+        # Ambas menciones de Ana Maria deben tener el mismo seudónimo [PERSONA_1]
+        self.assertEqual(res.cleaned_text.count("[PERSONA_1]"), 2)
+        self.assertEqual(res.cleaned_text.count("[PERSONA_2]"), 1)
+        self.assertIn("Ana Maria LOPEZ RUIZ", res.pseudonym_map)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+

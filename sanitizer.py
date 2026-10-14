@@ -1,8 +1,10 @@
 """
 sanitizer.py - Motor robusto de sanitización y anonimización de texto en Markdown sin conexión.
 Especializado en protección de documentos oficiales, electorales, policiales y notas privadas.
+Soporta sustitución por etiquetas, borrado y seudonimización consistente (PERSONA_1, PERSONA_2...).
 """
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Pattern, Tuple, Optional, Callable, Any
@@ -34,6 +36,15 @@ class SanitizeRule:
     description: str
     default_replacement: str
     enabled: bool = True
+    category: str = "General"
+
+
+@dataclass
+class ChangeLogItem:
+    rule_id: str
+    rule_name: str
+    original: str
+    replacement: str
 
 
 @dataclass
@@ -42,6 +53,8 @@ class SanitizeResult:
     cleaned_text: str
     matches_count: Dict[str, int] = field(default_factory=dict)
     total_changes: int = 0
+    changes_log: List[ChangeLogItem] = field(default_factory=list)
+    pseudonym_map: Dict[str, str] = field(default_factory=dict)
 
 
 class MarkdownSanitizer:
@@ -49,6 +62,9 @@ class MarkdownSanitizer:
         "yaml_frontmatter",
         "html_comments",
         "dni_nie_cif",
+        "iban",
+        "ssn_es",
+        "license_plate",
         "filiation_names",
         "parents_names",
         "addresses",
@@ -61,16 +77,44 @@ class MarkdownSanitizer:
         "api_key_token",
     ]
 
-    def __init__(self, mode: str = "replace", mask_tag: Optional[str] = None):
+    PRESETS = {
+        "recommended": [
+            "dni_nie_cif", "iban", "ssn_es", "license_plate", "filiation_names",
+            "parents_names", "addresses", "birth_details", "names_caps",
+            "email", "phone", "ip_address", "api_key_token"
+        ],
+        "maximum": [
+            "yaml_frontmatter", "html_comments", "dni_nie_cif", "iban", "ssn_es",
+            "license_plate", "filiation_names", "parents_names", "addresses",
+            "birth_details", "names_caps", "email", "phone", "ip_address",
+            "credit_card", "api_key_token"
+        ],
+        "basic": [
+            "dni_nie_cif", "email", "phone"
+        ],
+        "electoral_police": [
+            "dni_nie_cif", "iban", "ssn_es", "license_plate", "filiation_names",
+            "parents_names", "addresses", "birth_details", "names_caps",
+            "phone", "email"
+        ]
+    }
+
+    def __init__(self, mode: str = "replace", mask_tag: Optional[str] = None, consistent_pseudonyms: bool = False):
         """
-        :param mode: 'delete' (borrado completo) o 'replace' (sustituir por etiqueta)
+        :param mode: 'replace' (sustituir por etiqueta), 'delete' (borrado), o 'pseudonym' (seudonimización coherente)
         :param mask_tag: Texto a usar si se elige un reemplazo uniforme (ej: '[REDACTADO]').
+        :param consistent_pseudonyms: Si es True, asigna identificadores consistentes (PERSONA_1, etc.)
         """
         self.mode = mode
         self.mask_tag = mask_tag
+        self.consistent_pseudonyms = consistent_pseudonyms or (mode == "pseudonym")
         self.rules: Dict[str, SanitizeRule] = self._build_default_rules()
         self.custom_words: List[str] = []
         self.custom_regex: List[Pattern] = []
+
+        # Estado para seudonimización consistente
+        self.pseudonym_map: Dict[str, str] = {}
+        self.pseudonym_counters: Dict[str, int] = {}
 
     def _build_default_rules(self) -> Dict[str, SanitizeRule]:
         return {
@@ -80,6 +124,31 @@ class MarkdownSanitizer:
                 description="Detecta DNI/NIE con o sin guiones, puntos y espacios (ej. 12345678-Z, 12345678Z, X-1234567-T)",
                 default_replacement="[DNI_ELIMINADO]",
                 enabled=True,
+                category="Identificación",
+            ),
+            "iban": SanitizeRule(
+                id="iban",
+                name="Cuentas Bancarias (IBAN)",
+                description="Detecta códigos de cuenta IBAN españoles y europeos (ej. ES12 3456 7890 12 3456789012)",
+                default_replacement="[IBAN_ELIMINADO]",
+                enabled=True,
+                category="Financiero",
+            ),
+            "ssn_es": SanitizeRule(
+                id="ssn_es",
+                name="Seguridad Social (NUSS / NAF)",
+                description="Detecta números de afiliación a la Seguridad Social (ej. 28 12345678 40)",
+                default_replacement="[SSN_ELIMINADO]",
+                enabled=True,
+                category="Oficial",
+            ),
+            "license_plate": SanitizeRule(
+                id="license_plate",
+                name="Matrículas de Vehículos",
+                description="Detecta matrículas españolas modernas (1234 BCD) y antiguas (M-1234-AB)",
+                default_replacement="[MATRICULA_ELIMINADA]",
+                enabled=True,
+                category="Vehículos",
             ),
             "filiation_names": SanitizeRule(
                 id="filiation_names",
@@ -87,6 +156,7 @@ class MarkdownSanitizer:
                 description="Detecta nombres tras 'Identificado en vía pública', 'Denunciante', 'Filiado', 'el que... con DNI'",
                 default_replacement="[NOMBRE_ELIMINADO]",
                 enabled=True,
+                category="Personal",
             ),
             "parents_names": SanitizeRule(
                 id="parents_names",
@@ -94,6 +164,7 @@ class MarkdownSanitizer:
                 description="Detecta fórmulas 'hijo de PEDRO Y MARIA' o 'hijo de Juan y Laura'",
                 default_replacement="[PADRES_ELIMINADOS]",
                 enabled=True,
+                category="Personal",
             ),
             "addresses": SanitizeRule(
                 id="addresses",
@@ -101,6 +172,7 @@ class MarkdownSanitizer:
                 description="Detecta fórmulas 'con domicilio en CALLE... / AVENIDA...'",
                 default_replacement="[DOMICILIO_ELIMINADO]",
                 enabled=True,
+                category="Personal",
             ),
             "birth_details": SanitizeRule(
                 id="birth_details",
@@ -108,6 +180,7 @@ class MarkdownSanitizer:
                 description="Detecta fórmulas 'nacido en CIUDAD el DD/MM/AAAA'",
                 default_replacement="[DATOS_NACIMIENTO_ELIMINADOS]",
                 enabled=True,
+                category="Personal",
             ),
             "names_caps": SanitizeRule(
                 id="names_caps",
@@ -115,13 +188,15 @@ class MarkdownSanitizer:
                 description="Detecta nombres tipo 'Ana Maria LOPEZ RUIZ' o 'LAURA GOMEZ PEREZ'",
                 default_replacement="[NOMBRE_ELIMINADO]",
                 enabled=True,
+                category="Personal",
             ),
             "phone": SanitizeRule(
                 id="phone",
                 name="Números de Teléfono",
-                description="Detecta números móviles y fijos de personas (+34, 6xx, 7xx, 9xx), protegiendo metadatos y fechas",
+                description="Detecta números móviles y fijos (+34, 6xx, 7xx, 8xx, 9xx), protegiendo metadatos y fechas",
                 default_replacement="[TELEFONO_ELIMINADO]",
                 enabled=True,
+                category="Contacto",
             ),
             "email": SanitizeRule(
                 id="email",
@@ -129,6 +204,7 @@ class MarkdownSanitizer:
                 description="Detecta direcciones de email estándar",
                 default_replacement="[EMAIL_ELIMINADO]",
                 enabled=True,
+                category="Contacto",
             ),
             "ip_address": SanitizeRule(
                 id="ip_address",
@@ -136,13 +212,15 @@ class MarkdownSanitizer:
                 description="Detecta IPs públicas y privadas",
                 default_replacement="[IP_ELIMINADA]",
                 enabled=True,
+                category="Técnico",
             ),
             "credit_card": SanitizeRule(
                 id="credit_card",
                 name="Tarjetas de Crédito",
                 description="Detecta números de tarjetas con formato estándar (4x4 dígitos)",
                 default_replacement="[TARJETA_ELIMINADA]",
-                enabled=False,  # Desactivada por defecto para evitar falsos positivos con números de atestado de 16 dígitos
+                enabled=False,
+                category="Financiero",
             ),
             "api_key_token": SanitizeRule(
                 id="api_key_token",
@@ -150,6 +228,7 @@ class MarkdownSanitizer:
                 description="Detecta UUIDs, Bearer tokens y claves de acceso",
                 default_replacement="[TOKEN_ELIMINADO]",
                 enabled=True,
+                category="Técnico",
             ),
             "html_comments": SanitizeRule(
                 id="html_comments",
@@ -157,6 +236,7 @@ class MarkdownSanitizer:
                 description="Elimina bloques de comentarios <!-- ... -->",
                 default_replacement="",
                 enabled=False,
+                category="Metadatos",
             ),
             "yaml_frontmatter": SanitizeRule(
                 id="yaml_frontmatter",
@@ -164,12 +244,19 @@ class MarkdownSanitizer:
                 description="Elimina el bloque de cabecera --- ... --- al inicio del archivo",
                 default_replacement="",
                 enabled=False,
+                category="Metadatos",
             ),
         }
 
     def set_rule_enabled(self, rule_id: str, enabled: bool) -> None:
         if rule_id in self.rules:
             self.rules[rule_id].enabled = enabled
+
+    def apply_preset(self, preset_name: str) -> None:
+        if preset_name in self.PRESETS:
+            active_ids = set(self.PRESETS[preset_name])
+            for r_id in self.rules:
+                self.rules[r_id].enabled = (r_id in active_ids)
 
     def set_custom_words(self, words: List[str]) -> None:
         self.custom_words = [w.strip() for w in words if w.strip()]
@@ -185,30 +272,59 @@ class MarkdownSanitizer:
                     pass
         self.custom_regex = compiled
 
+    def reset_pseudonyms(self) -> None:
+        """Reinicia el mapeo de seudónimos acumulados."""
+        self.pseudonym_map.clear()
+        self.pseudonym_counters.clear()
+
+    def export_pseudonyms_json(self, filepath: str) -> None:
+        """Exporta la tabla de correspondencias a un archivo JSON seguro."""
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(self.pseudonym_map, f, indent=2, ensure_ascii=False)
+
     def _get_rep(self, rule_id: str) -> str:
         if self.mode == "delete":
             return ""
         return self.mask_tag or self.rules[rule_id].default_replacement
 
+    def _get_entity_rep(self, category: str, rule_id: str, orig_val: str) -> str:
+        """
+        Retorna el reemplazo para una entidad, gestionando la seudonimización consistente si está activa.
+        """
+        if self.mode == "delete":
+            return ""
+        if self.consistent_pseudonyms or self.mode == "pseudonym":
+            norm = " ".join(orig_val.split()).strip()
+            if norm in self.pseudonym_map:
+                return self.pseudonym_map[norm]
+            cnt = self.pseudonym_counters.get(category, 0) + 1
+            self.pseudonym_counters[category] = cnt
+            tag = f"[{category}_{cnt}]"
+            self.pseudonym_map[norm] = tag
+            return tag
+        return self._get_rep(rule_id)
+
     def sanitize(self, content: str) -> SanitizeResult:
         counts: Dict[str, int] = {}
         total_changes = 0
+        changes_log: List[ChangeLogItem] = []
+
+        def record_change(r_id: str, orig: str, rep: str):
+            r_name = self.rules[r_id].name if r_id in self.rules else r_id
+            changes_log.append(ChangeLogItem(rule_id=r_id, rule_name=r_name, original=orig, replacement=rep))
 
         # 0. Manejo de Frontmatter:
-        # Si la regla yaml_frontmatter está DESACTIVADA, extraemos el bloque inicial --- ... ---
-        # para que NINGUNA regla (teléfonos, fechas, etc.) lo altere ni lo destruya.
         frontmatter = ""
         body = content
 
         fm_match = re.match(r"\A(---\s*\n.*?\n---\s*\n?)", content, re.DOTALL)
         if fm_match:
             if self.rules.get("yaml_frontmatter") and self.rules["yaml_frontmatter"].enabled:
-                # Si está activada, se eliminará el frontmatter
                 body = content[len(fm_match.group(1)):]
                 counts[self.rules["yaml_frontmatter"].name] = 1
                 total_changes += 1
+                record_change("yaml_frontmatter", fm_match.group(1)[:40] + "...", "")
             else:
-                # Si no está activada, proteger el bloque intacto
                 frontmatter = fm_match.group(1)
                 body = content[len(frontmatter):]
 
@@ -219,9 +335,12 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["html_comments"].name] = len(matches)
                 total_changes += len(matches)
-                body = pattern.sub(self._get_rep("html_comments"), body)
+                rep = self._get_rep("html_comments")
+                for m in matches:
+                    record_change("html_comments", m[:35] + ("..." if len(m) > 35 else ""), rep)
+                body = pattern.sub(rep, body)
 
-        # 2. DNI / NIE / CIF (con soporte para guiones, puntos y espacios)
+        # 2. DNI / NIE / CIF
         if self.rules.get("dni_nie_cif") and self.rules["dni_nie_cif"].enabled:
             pattern = re.compile(
                 r"\b(?:[XYZxyz][\s.-]?\d{7}[\s.-]?[A-Za-z]|\d{8}[\s.-]?[A-Za-z]|[ABCDEFGHJKLMNPQRSUVWabcdefghjklmnpqrsuvw][\s.-]?\d{7}[\s.-]?[0-9A-Ja-j])\b"
@@ -230,12 +349,58 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["dni_nie_cif"].name] = len(matches)
                 total_changes += len(matches)
-                rep = self._get_rep("dni_nie_cif")
-                body = pattern.sub(rep, body)
+                for m in matches:
+                    rep = self._get_entity_rep("DNI", "dni_nie_cif", m)
+                    record_change("dni_nie_cif", m, rep)
+                    body = body.replace(m, rep)
 
-        # 3. Nombres en Filiaciones e Identificaciones Policiales / Electorales
+        # 3. IBAN / Cuentas Bancarias
+        if self.rules.get("iban") and self.rules["iban"].enabled:
+            pattern_iban = re.compile(
+                r"\bES\d{2}(?:[\s.-]?\d{4}){5}\b|"
+                r"\bES\d{2}(?:[\s.-]?\d{4}){2}[\s.-]?\d{2}[\s.-]?(?:\d{4}[\s.-]?\d{6}|\d{10})\b|"
+                r"\b[A-Z]{2}\d{2}(?:[\s.-]?[A-Za-z0-9]{4}){3,6}[\s.-]?[A-Za-z0-9]{1,4}\b"
+            )
+            matches = pattern_iban.findall(body)
+            if matches:
+                counts[self.rules["iban"].name] = len(matches)
+                total_changes += len(matches)
+                for m in matches:
+                    rep = self._get_entity_rep("IBAN", "iban", m)
+                    record_change("iban", m, rep)
+                    body = body.replace(m, rep)
+
+        # 4. Seguridad Social (NUSS / NAF)
+        if self.rules.get("ssn_es") and self.rules["ssn_es"].enabled:
+            pattern_ssn = re.compile(
+                r"(?i)(?<=\b)(?:(?:NUSS|NAF|Seguridad\s+Social)\s*[:=]?\s*)?(?:\b\d{2}[\s./-]?\d{7,8}[\s./-]?\d{2}\b)"
+            )
+            matches = pattern_ssn.findall(body)
+            if matches:
+                counts[self.rules["ssn_es"].name] = len(matches)
+                total_changes += len(matches)
+                for m in matches:
+                    rep = self._get_entity_rep("SSN", "ssn_es", m)
+                    record_change("ssn_es", m, rep)
+                    body = body.replace(m, rep)
+
+        # 5. Matrículas de Vehículos
+        if self.rules.get("license_plate") and self.rules["license_plate"].enabled:
+            pattern_plate = re.compile(
+                r"\b\d{4}[\s.-]?[B-DF-HJ-NPR-TV-Z]{3}\b|"
+                r"\b(?:[A-Z]{1,2}[\s.-]?\d{4}[\s.-]?[A-Z]{1,2})\b"
+            )
+            matches = pattern_plate.findall(body)
+            if matches:
+                counts[self.rules["license_plate"].name] = len(matches)
+                total_changes += len(matches)
+                for m in matches:
+                    rep = self._get_entity_rep("MATRICULA", "license_plate", m)
+                    record_change("license_plate", m, rep)
+                    body = body.replace(m, rep)
+
+        # 6. Nombres en Filiaciones e Identificaciones Policiales / Electorales
         if self.rules.get("filiation_names") and self.rules["filiation_names"].enabled:
-            # Captura nombres entre la fórmula de identificación y el siguiente dato (nacido / DNI / etc.)
             pattern = re.compile(
                 r"(?i)\b(Identificado(?:\s+en\s+v[ií]a\s+p[uú]blica)?|Denunciante(?:\s+y/o\s+[a-záéíóúñ]+)?|filiad[oa](?:\s+como)?|el\s+que)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\s\-]{3,60}?)(?=,?\s+(?:nacid[oa]|con\s+DNI|con\s+NIE|hijo|pa[ií]s|de\s+nacionalidad))"
             )
@@ -243,10 +408,13 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["filiation_names"].name] = len(matches)
                 total_changes += len(matches)
-                rep = self._get_rep("filiation_names")
-                body = pattern.sub(lambda m: f"{m.group(1)} {rep}", body)
+                for m in matches:
+                    name_orig = m[1].strip()
+                    rep = self._get_entity_rep("PERSONA", "filiation_names", name_orig)
+                    record_change("filiation_names", name_orig, rep)
+                body = pattern.sub(lambda m: f"{m.group(1)} {self._get_entity_rep('PERSONA', 'filiation_names', m.group(2).strip())}", body)
 
-        # 4. Nombres de Padres (Filiación familiar)
+        # 7. Nombres de Padres (Filiación familiar)
         if self.rules.get("parents_names") and self.rules["parents_names"].enabled:
             pattern = re.compile(
                 r"(?i)\b(hij[oa]s?\s+de\s+)([A-ZÁÉÍÓÚÑa-záéíóúñ\s,yY]{3,60}?)(?=,?\s*(?:con\s+domicilio|nacid|con\s+DNI|con\s+NIE|vecin|tel[eé]fono|\n|\r|$))"
@@ -255,13 +423,16 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["parents_names"].name] = len(matches)
                 total_changes += len(matches)
-                rep = self._get_rep("parents_names")
+                for m in matches:
+                    p_orig = m[1].strip()
+                    rep = self._get_entity_rep("PERSONA", "parents_names", p_orig)
+                    record_change("parents_names", p_orig, rep)
                 if self.mode == "delete":
                     body = pattern.sub("", body)
                 else:
-                    body = pattern.sub(lambda m: f"{m.group(1)}{rep}", body)
+                    body = pattern.sub(lambda m: f"{m.group(1)}{self._get_entity_rep('PERSONA', 'parents_names', m.group(2).strip())}", body)
 
-        # 5. Domicilios y Direcciones Privadas
+        # 8. Domicilios y Direcciones Privadas
         if self.rules.get("addresses") and self.rules["addresses"].enabled:
             pattern = re.compile(
                 r"(?i)\b(con\s+domicilio\s+en\s+)([^\n\r\|\.]{4,80}?)(?=,?\s*(?:tel[eé]fono|nacido|con\s+DNI|hijo|\.\s|\n|\r|\||$))"
@@ -270,13 +441,16 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["addresses"].name] = len(matches)
                 total_changes += len(matches)
-                rep = self._get_rep("addresses")
+                for m in matches:
+                    addr_orig = m[1].strip()
+                    rep = self._get_entity_rep("DOMICILIO", "addresses", addr_orig)
+                    record_change("addresses", addr_orig, rep)
                 if self.mode == "delete":
                     body = pattern.sub("", body)
                 else:
-                    body = pattern.sub(lambda m: f"{m.group(1)}{rep}", body)
+                    body = pattern.sub(lambda m: f"{m.group(1)}{self._get_entity_rep('DOMICILIO', 'addresses', m.group(2).strip())}", body)
 
-        # 6. Fechas y Lugares de Nacimiento
+        # 9. Fechas y Lugares de Nacimiento
         if self.rules.get("birth_details") and self.rules["birth_details"].enabled:
             pattern = re.compile(
                 r"(?i)\b(nacid[oa]\s+en\s+)([A-ZÁÉÍÓÚÑa-záéíóúñ\s\(\)]{2,35}?)\s+(?:el(?:\s+d[ií]a)?\s+)(\d{1,2}[\/\.-]\d{1,2}[\/\.-]\d{2,4})"
@@ -285,27 +459,23 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["birth_details"].name] = len(matches)
                 total_changes += len(matches)
-                rep = self._get_rep("birth_details")
+                for m in matches:
+                    birth_orig = f"{m[1]} el {m[2]}"
+                    rep = self._get_entity_rep("NACIMIENTO", "birth_details", birth_orig)
+                    record_change("birth_details", birth_orig, rep)
                 if self.mode == "delete":
                     body = pattern.sub("", body)
                 else:
-                    body = pattern.sub(f"\\1{rep}", body)
+                    body = pattern.sub(lambda m: f"{m.group(1)}{self._get_entity_rep('NACIMIENTO', 'birth_details', f'{m.group(2)} el {m.group(3)}')}", body)
 
-        # 7. Nombres con Apellidos en Mayúsculas (Formato Mixto o Mayúsculas completas)
+        # 10. Nombres con Apellidos en Mayúsculas (Formato Mixto o Mayúsculas completas)
         if self.rules.get("names_caps") and self.rules["names_caps"].enabled:
-            # Formato 1: Nombre(s) en minúsculas + Apellidos en MAYÚSCULAS
-            # (ej: Ana Maria LOPEZ RUIZ, Carlos SANCHEZ DIAZ)
             pattern_mixed = re.compile(
                 r"\b(?:[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+(?:de\s+(?:la\s+)?|del\s+)?[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)\s+(?:(?:DE\s+(?:LA\s+)?|DEL\s+)?[A-ZÁÉÍÓÚÑ]{2,}(?:\s+(?:DE\s+(?:LA\s+)?|DEL\s+)?[A-ZÁÉÍÓÚÑ]{2,})?)\b"
             )
-            
-            # Formato 2: 2 a 4 palabras completamente en MAYÚSCULAS que sean nombres de personas
-            # Excluyendo encabezados institucionales oficiales
             pattern_all_caps = re.compile(
                 r"\b(?:[A-ZÁÉÍÓÚÑ]{3,}\s+(?:DE\s+(?:LA\s+)?|DEL\s+)?[A-ZÁÉÍÓÚÑ]{3,}(?:\s+(?:DE\s+(?:LA\s+)?|DEL\s+)?[A-ZÁÉÍÓÚÑ]{3,}){1,2})\b"
             )
-
-            rep = self._get_rep("names_caps")
 
             def is_official(text_str: str) -> bool:
                 normalized = re.sub(r"\s+", " ", text_str).strip().upper()
@@ -314,15 +484,20 @@ class MarkdownSanitizer:
                         return True
                 return False
 
+            matches_mixed = pattern_mixed.findall(body)
+            for m in matches_mixed:
+                rep = self._get_entity_rep("PERSONA", "names_caps", m)
+                record_change("names_caps", m, rep)
+                body = body.replace(m, rep)
+
             def replace_all_caps(match):
-                if is_official(match.group(0)):
-                    return match.group(0)
+                txt = match.group(0)
+                if is_official(txt):
+                    return txt
+                rep = self._get_entity_rep("PERSONA", "names_caps", txt)
+                record_change("names_caps", txt, rep)
                 return rep
 
-            matches_mixed = pattern_mixed.findall(body)
-            body = pattern_mixed.sub(rep, body)
-
-            # Para all_caps, contar cuántos fueron reemplazados realmente
             all_caps_count = 0
             for m in pattern_all_caps.finditer(body):
                 if not is_official(m.group(0)):
@@ -334,18 +509,20 @@ class MarkdownSanitizer:
                 counts[self.rules["names_caps"].name] = total_name_matches
                 total_changes += total_name_matches
 
-        # 8. Emails
+        # 11. Emails
         if self.rules.get("email") and self.rules["email"].enabled:
             pattern = re.compile(r"\b[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\b", re.IGNORECASE)
             matches = pattern.findall(body)
             if matches:
                 counts[self.rules["email"].name] = len(matches)
                 total_changes += len(matches)
-                body = pattern.sub(self._get_rep("email"), body)
+                for m in matches:
+                    rep = self._get_entity_rep("EMAIL", "email", m)
+                    record_change("email", m, rep)
+                    body = body.replace(m, rep)
 
-        # 9. Teléfonos (Protegido contra fechas ISO, timestamps de PDF y números de expediente)
+        # 12. Teléfonos
         if self.rules.get("phone") and self.rules["phone"].enabled:
-            # Detecta números telefónicos españoles (6xx, 7xx, 8xx, 9xx) precedidos opcionalmente por prefijo o etiqueta
             pattern = re.compile(
                 r"(?i)(?<=\b)(?:(?:tel[eé]fonos?|tlf[s\.]?|m[oó]vil(?:es)?|tfno[s\.]?)\s*[:=]?\s*)?(?:\+34[\s.-]?)?(?:\b[6789]\d{2}[\s.-]?(?:\d{3}[\s.-]?\d{3}|\d{2}[\s.-]?\d{2}[\s.-]?\d{2})\b)"
             )
@@ -353,10 +530,12 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["phone"].name] = len(matches)
                 total_changes += len(matches)
-                rep = self._get_rep("phone")
-                body = pattern.sub(rep, body)
+                for m in matches:
+                    rep = self._get_entity_rep("TELEFONO", "phone", m)
+                    record_change("phone", m, rep)
+                    body = body.replace(m, rep)
 
-        # 10. Direcciones IP
+        # 13. Direcciones IP
         if self.rules.get("ip_address") and self.rules["ip_address"].enabled:
             pattern = re.compile(
                 r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b|"
@@ -366,18 +545,24 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["ip_address"].name] = len(matches)
                 total_changes += len(matches)
-                body = pattern.sub(self._get_rep("ip_address"), body)
+                for m in matches:
+                    rep = self._get_entity_rep("IP", "ip_address", m)
+                    record_change("ip_address", m, rep)
+                    body = body.replace(m, rep)
 
-        # 11. Tarjetas de Crédito (Requiere formato 4x4 con separadores)
+        # 14. Tarjetas de Crédito
         if self.rules.get("credit_card") and self.rules["credit_card"].enabled:
             pattern = re.compile(r"\b(?:\d{4}[ -]){3}\d{4}\b")
             matches = pattern.findall(body)
             if matches:
                 counts[self.rules["credit_card"].name] = len(matches)
                 total_changes += len(matches)
-                body = pattern.sub(self._get_rep("credit_card"), body)
+                for m in matches:
+                    rep = self._get_entity_rep("TARJETA", "credit_card", m)
+                    record_change("credit_card", m, rep)
+                    body = body.replace(m, rep)
 
-        # 12. API Keys, Tokens y UUIDs
+        # 15. API Keys, Tokens y UUIDs
         if self.rules.get("api_key_token") and self.rules["api_key_token"].enabled:
             pattern = re.compile(
                 r"(?i)\b(?:Bearer\s+[a-zA-Z0-9_\-\.]{15,}|"
@@ -388,9 +573,12 @@ class MarkdownSanitizer:
             if matches:
                 counts[self.rules["api_key_token"].name] = len(matches)
                 total_changes += len(matches)
-                body = pattern.sub(self._get_rep("api_key_token"), body)
+                for m in matches:
+                    rep = self._get_entity_rep("TOKEN", "api_key_token", m)
+                    record_change("api_key_token", m, rep)
+                    body = body.replace(m, rep)
 
-        # 13. Términos personalizados
+        # 16. Términos personalizados
         if self.custom_words:
             custom_count = 0
             for word in self.custom_words:
@@ -401,12 +589,14 @@ class MarkdownSanitizer:
                     c = len(matches)
                     custom_count += c
                     rep = "" if self.mode == "delete" else (self.mask_tag or "[DATO_PERSONALIZADO]")
+                    for m in matches:
+                        record_change("custom_words", m, rep)
                     body = pattern.sub(rep, body)
             if custom_count > 0:
                 counts["Palabras Personalizadas"] = custom_count
                 total_changes += custom_count
 
-        # 14. Regex personalizados
+        # 17. Regex personalizados
         if self.custom_regex:
             regex_custom_count = 0
             for r_pattern in self.custom_regex:
@@ -415,12 +605,13 @@ class MarkdownSanitizer:
                     c = len(matches)
                     regex_custom_count += c
                     rep = "" if self.mode == "delete" else (self.mask_tag or "[REDACTADO]")
+                    for m in matches:
+                        record_change("custom_regex", m, rep)
                     body = r_pattern.sub(rep, body)
             if regex_custom_count > 0:
                 counts["Regex Personalizados"] = regex_custom_count
                 total_changes += regex_custom_count
 
-        # Reconstruir texto final uniendo el frontmatter protegido con el cuerpo limpio
         final_text = frontmatter + body
 
         return SanitizeResult(
@@ -428,4 +619,6 @@ class MarkdownSanitizer:
             cleaned_text=final_text,
             matches_count=counts,
             total_changes=total_changes,
+            changes_log=changes_log,
+            pseudonym_map=dict(self.pseudonym_map),
         )
