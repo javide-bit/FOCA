@@ -100,6 +100,35 @@ class TestMarkdownSanitizer(unittest.TestCase):
         self.assertEqual(res.cleaned_text.count("[PERSONA_2]"), 1)
         self.assertIn("Ana Maria LOPEZ RUIZ", res.pseudonym_map)
 
+    def test_geo_zones(self):
+        self.sanitizer.set_rule_enabled("geo_zones", True)
+        text = "Hechos en CASTILLA-LA MANCHA y Cáceres; traslado a Andalucía desde Castilla y León."
+        res = self.sanitizer.sanitize(text)
+        for zona in ("CASTILLA-LA MANCHA", "Cáceres", "Andalucía", "Castilla y León"):
+            self.assertNotIn(zona, res.cleaned_text)
+        # La compuesta se sustituye entera, no deja "-LA MANCHA" ni "y León" sueltos
+        self.assertNotIn("MANCHA", res.cleaned_text)
+        self.assertNotIn("León", res.cleaned_text)
+        self.assertEqual(res.matches_count["Zonas Geográficas (CCAA y Provincias)"], 4)
+
+    def test_geo_zones_without_accents(self):
+        self.sanitizer.set_rule_enabled("geo_zones", True)
+        res = self.sanitizer.sanitize("Destino: ANDALUCIA, provincia de CACERES.")
+        self.assertNotIn("ANDALUCIA", res.cleaned_text)
+        self.assertNotIn("CACERES", res.cleaned_text)
+
+    def test_geo_zones_custom_list_and_word_boundary(self):
+        self.sanitizer.set_rule_enabled("geo_zones", True)
+        self.sanitizer.set_geo_zones(["Cáceres"])
+        res = self.sanitizer.sanitize("De Cáceres a Andalucía. Los andaluces y Cacereños.")
+        self.assertNotIn("Cáceres", res.cleaned_text)
+        self.assertIn("Andalucía", res.cleaned_text)
+        self.assertIn("Cacereños", res.cleaned_text)
+
+    def test_geo_zones_off_by_default(self):
+        res = self.sanitizer.sanitize("Vive en Andalucía.")
+        self.assertIn("Andalucía", res.cleaned_text)
+
 
 if __name__ == "__main__":
     unittest.main()

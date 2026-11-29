@@ -28,6 +28,8 @@ def build():
         "--hidden-import=pypdf",
         "--hidden-import=docx",
         "--hidden-import=windnd",
+        "--hidden-import=sv_ttk",
+        "--collect-data=sv_ttk",
         main_py
     ]
 

@@ -29,6 +29,45 @@ EXCLUDED_OFFICIAL_KEYWORDS = {
 }
 
 
+# Comunidades autónomas, ciudades autónomas y provincias de España (con variantes oficiales y castellanas).
+# Lista por defecto de la regla 'geo_zones'; el usuario puede editarla desde la GUI.
+GEO_ZONES = [
+    # Comunidades y ciudades autónomas
+    "Andalucía", "Aragón", "Principado de Asturias", "Asturias", "Illes Balears", "Islas Baleares",
+    "Baleares", "Islas Canarias", "Canarias", "Cantabria", "Castilla y León", "Castilla-La Mancha",
+    "Cataluña", "Catalunya", "Comunidad Valenciana", "Comunitat Valenciana", "Extremadura", "Galicia",
+    "Comunidad de Madrid", "Región de Murcia", "Comunidad Foral de Navarra", "Navarra", "País Vasco",
+    "Euskadi", "La Rioja", "Ceuta", "Melilla",
+    # Provincias
+    "Álava", "Araba", "Albacete", "Alicante", "Alacant", "Almería", "Ávila", "Badajoz", "Barcelona",
+    "Burgos", "Cáceres", "Cádiz", "Castellón", "Castelló", "Ciudad Real", "Córdoba", "A Coruña",
+    "La Coruña", "Cuenca", "Girona", "Gerona", "Granada", "Guadalajara", "Gipuzkoa", "Guipúzcoa",
+    "Huelva", "Huesca", "Jaén", "León", "Lleida", "Lérida", "Lugo", "Madrid", "Málaga", "Murcia",
+    "Ourense", "Orense", "Palencia", "Las Palmas", "Pontevedra", "Salamanca", "Santa Cruz de Tenerife",
+    "Segovia", "Sevilla", "Soria", "Tarragona", "Teruel", "Toledo", "Valencia", "València",
+    "Valladolid", "Bizkaia", "Vizcaya", "Zamora", "Zaragoza",
+]
+
+_ACCENT_CLASSES = {
+    "a": "[aáà]", "e": "[eéè]", "i": "[iíï]", "o": "[oóò]", "u": "[uúü]",
+    "á": "[aáà]", "à": "[aáà]", "é": "[eéè]", "è": "[eéè]", "í": "[iíï]", "ï": "[iíï]",
+    "ó": "[oóò]", "ò": "[oóò]", "ú": "[uúü]", "ü": "[uúü]",
+}
+
+
+def build_geo_pattern(zones: List[str]) -> Optional[Pattern]:
+    """Regex única para las zonas: insensible a mayúsculas y tildes, y con espacios/guiones intercambiables.
+    Ordena de más larga a más corta para que 'Castilla y León' gane a 'León'."""
+    alts = []
+    for zone in sorted({z.strip() for z in zones if z.strip()}, key=len, reverse=True):
+        words = re.split(r"[\s-]+", zone)
+        parts = ["".join(_ACCENT_CLASSES.get(ch.lower(), re.escape(ch)) for ch in w) for w in words]
+        alts.append(r"[\s-]+".join(parts))
+    if not alts:
+        return None
+    return re.compile(r"\b(?:" + "|".join(alts) + r")\b", re.IGNORECASE)
+
+
 @dataclass
 class SanitizeRule:
     id: str
@@ -69,6 +108,7 @@ class MarkdownSanitizer:
         "parents_names",
         "addresses",
         "birth_details",
+        "geo_zones",
         "names_caps",
         "email",
         "phone",
@@ -86,7 +126,7 @@ class MarkdownSanitizer:
         "maximum": [
             "yaml_frontmatter", "html_comments", "dni_nie_cif", "iban", "ssn_es",
             "license_plate", "filiation_names", "parents_names", "addresses",
-            "birth_details", "names_caps", "email", "phone", "ip_address",
+            "birth_details", "geo_zones", "names_caps", "email", "phone", "ip_address",
             "credit_card", "api_key_token"
         ],
         "basic": [
@@ -94,7 +134,7 @@ class MarkdownSanitizer:
         ],
         "electoral_police": [
             "dni_nie_cif", "iban", "ssn_es", "license_plate", "filiation_names",
-            "parents_names", "addresses", "birth_details", "names_caps",
+            "parents_names", "addresses", "birth_details", "geo_zones", "names_caps",
             "phone", "email"
         ]
     }
@@ -111,6 +151,7 @@ class MarkdownSanitizer:
         self.rules: Dict[str, SanitizeRule] = self._build_default_rules()
         self.custom_words: List[str] = []
         self.custom_regex: List[Pattern] = []
+        self.geo_pattern: Optional[Pattern] = build_geo_pattern(GEO_ZONES)
 
         # Estado para seudonimización consistente
         self.pseudonym_map: Dict[str, str] = {}
@@ -180,6 +221,14 @@ class MarkdownSanitizer:
                 description="Detecta fórmulas 'nacido en CIUDAD el DD/MM/AAAA'",
                 default_replacement="[DATOS_NACIMIENTO_ELIMINADOS]",
                 enabled=True,
+                category="Personal",
+            ),
+            "geo_zones": SanitizeRule(
+                id="geo_zones",
+                name="Zonas Geográficas (CCAA y Provincias)",
+                description="Detecta comunidades autónomas y provincias de la lista editable (ej. Andalucía, Cáceres, CASTILLA-LA MANCHA)",
+                default_replacement="[ZONA_ELIMINADA]",
+                enabled=False,
                 category="Personal",
             ),
             "names_caps": SanitizeRule(
@@ -260,6 +309,9 @@ class MarkdownSanitizer:
 
     def set_custom_words(self, words: List[str]) -> None:
         self.custom_words = [w.strip() for w in words if w.strip()]
+
+    def set_geo_zones(self, zones: List[str]) -> None:
+        self.geo_pattern = build_geo_pattern(zones)
 
     def set_custom_regex(self, regex_patterns: List[str]) -> None:
         compiled = []
@@ -467,6 +519,22 @@ class MarkdownSanitizer:
                     body = pattern.sub("", body)
                 else:
                     body = pattern.sub(lambda m: f"{m.group(1)}{self._get_entity_rep('NACIMIENTO', 'birth_details', f'{m.group(2)} el {m.group(3)}')}", body)
+
+        # 9b. Zonas geográficas (antes de names_caps: 'CASTILLA LA MANCHA' no debe acabar como PERSONA)
+        if self.geo_pattern and self.rules["geo_zones"].enabled:
+            geo_count = 0
+
+            def replace_geo(match):
+                nonlocal geo_count
+                geo_count += 1
+                rep = self._get_entity_rep("ZONA", "geo_zones", match.group(0))
+                record_change("geo_zones", match.group(0), rep)
+                return rep
+
+            body = self.geo_pattern.sub(replace_geo, body)
+            if geo_count:
+                counts[self.rules["geo_zones"].name] = geo_count
+                total_changes += geo_count
 
         # 10. Nombres con Apellidos en Mayúsculas (Formato Mixto o Mayúsculas completas)
         if self.rules.get("names_caps") and self.rules["names_caps"].enabled:

@@ -47,6 +47,8 @@ Haz doble clic en **`compilar_exe.bat`**. Se generará el ejecutable en `dist/FO
 python main.py
 ```
 
+Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él, FOCA usa el tema clásico.
+
 ---
 
 ## 📋 Reglas de Detección Disponibles
@@ -61,6 +63,7 @@ python main.py
 | **Nombres de Padres** | Filiación familiar | `hijo de PEDRO Y MARIA`, `hija de Juan y Carmen` |
 | **Domicilios y Direcciones** | Calles, avenidas y números de vivienda | `con domicilio en CALLE ALTA 5 P01, GRANADA` |
 | **Fechas/Lugares de Nacimiento** | Datos de natalidad en atestados y formularios | `nacido en MADRID el 01/01/1980` |
+| **Zonas Geográficas** | CCAA, ciudades autónomas y provincias (lista editable con "✏️ Editar zonas"; ignora tildes y mayúsculas). Desactivada en el perfil Recomendado | `Andalucía`, `CACERES`, `Castilla-La Mancha` |
 | **Nombres de Personas** | Formato mixto ('Nombre APELLIDOS') o mayúsculas | `Ana Maria LOPEZ RUIZ`, `Carlos SANCHEZ DIAZ` |
 | **Teléfonos** | Móviles y fijos (+34, 6xx, 7xx, 8xx, 9xx) | `+34 612 34 56 78`, `912345678` |
 | **Emails** | Direcciones de correo electrónico | `usuario@empresa.com`, `contacto@organizacion.es` |

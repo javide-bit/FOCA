@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Set
 
-from sanitizer import MarkdownSanitizer, SanitizeResult, ChangeLogItem
+from sanitizer import MarkdownSanitizer, SanitizeResult, ChangeLogItem, GEO_ZONES
 from audit_report import AuditReporter
 import file_handlers
 
@@ -24,6 +24,12 @@ try:
     HAS_WINDND = True
 except ImportError:
     HAS_WINDND = False
+
+try:
+    import sv_ttk  # Tema Sun Valley (estilo Windows 11), opcional
+    HAS_SVTTK = True
+except ImportError:
+    HAS_SVTTK = False
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "foca_config.json")
@@ -34,11 +40,15 @@ class MarkdownSanitizerGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"FOCA v{APP_VERSION} - Limpiador y Anonimizador Local de Documentos")
-        self.root.geometry("1100x800")
-        self.root.minsize(900, 660)
+        # Tamaño inicial: 1200x900 (el tema sv-ttk usa controles más altos), sin pasarse de la pantalla
+        win_w = min(1200, self.root.winfo_screenwidth() - 40)
+        win_h = min(900, self.root.winfo_screenheight() - 80)
+        self.root.minsize(900, 600)
 
-        # Centrar ventana en pantalla
-        self._center_window(self.root, 1100, 800)
+        # Centrar ventana en pantalla; en portátiles con escalado (p. ej. 1280x720 lógicos) maximizar
+        self._center_window(self.root, win_w, win_h)
+        if self.root.winfo_screenheight() < 900:
+            self.root.state("zoomed")
 
         # Cargar favicon e iconos de la aplicación
         self.logo_header_img: Optional[tk.PhotoImage] = None
@@ -61,6 +71,7 @@ class MarkdownSanitizerGUI:
         self.make_backup_var = tk.BooleanVar(value=True)
         self.generate_audit_var = tk.BooleanVar(value=True)
         self.export_pseudonyms_var = tk.BooleanVar(value=False)
+        self.geo_zones: List[str] = list(GEO_ZONES)
         self.is_processing = False
         self.last_audit_report_path: Optional[str] = None
 
@@ -147,7 +158,10 @@ class MarkdownSanitizerGUI:
                 pass
 
     def _apply_theme(self):
-        """Aplica la paleta de colores según el modo Claro u Oscuro."""
+        """Aplica el tema visual: Sun Valley (sv-ttk) si está instalado, si no la paleta 'clam' propia."""
+        if HAS_SVTTK:
+            self._apply_svttk_theme()
+            return
         self.style = ttk.Style()
         self.style.theme_use("clam")
 
@@ -246,6 +260,30 @@ class MarkdownSanitizerGUI:
             fg=fg_main
         )
         self.rules_canvas.configure(bg=bg_main)
+
+    def _apply_svttk_theme(self):
+        sv_ttk.set_theme("dark" if self.dark_mode else "light")
+        self.style = ttk.Style()
+        # Los estilos propios heredan el aspecto de los botones Sun Valley
+        for name, base in (("Primary.TButton", "Accent.TButton"),
+                           ("Secondary.TButton", "TButton"),
+                           ("Preset.TButton", "TButton")):
+            self.style.layout(name, self.style.layout(base))
+            self.style.configure(name, **(self.style.configure(base) or {}))
+            self.style.map(name, **self.style.map(base))
+        self.style.configure("Primary.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 6))
+        self.style.configure("Preset.TButton", padding=(6, 1))
+        self.style.configure("Treeview", rowheight=28)
+
+        bg = "#1c1c1c" if self.dark_mode else "#fafafa"   # fondo de sv-ttk
+        bar = "#2b2b2b" if self.dark_mode else "#ececec"
+        fg = "#fafafa" if self.dark_mode else "#1c1c1c"
+        self.root.configure(bg=bg)
+        self.rules_canvas.configure(bg=bg)
+        self.bottom_frame.configure(bg=bar)
+        self.action_row.configure(bg=bar)
+        self.status_lbl.configure(bg=bar, fg=fg)
+        self.btn_theme.config(text="☀️ Modo Claro" if self.dark_mode else "🌙 Modo Oscuro")
 
     def _toggle_theme(self):
         self.dark_mode = not self.dark_mode
@@ -391,7 +429,7 @@ class MarkdownSanitizerGUI:
         tree_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
 
         columns = ("format", "name", "size", "changes", "status")
-        self.file_tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended", height=10)
+        self.file_tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended", height=4)
         self.file_tree.heading("format", text="Tipo", anchor="center")
         self.file_tree.heading("name", text="Archivo / Ruta", anchor="w")
         self.file_tree.heading("size", text="Tamaño", anchor="center")
@@ -483,7 +521,7 @@ class MarkdownSanitizerGUI:
         ttk.Button(preset_bar, text="✓ Todas", style="Preset.TButton", command=self._select_all_rules).pack(side=tk.RIGHT, padx=1)
         ttk.Button(preset_bar, text="✗ Ninguna", style="Preset.TButton", command=self._deselect_all_rules).pack(side=tk.RIGHT, padx=1)
 
-        self.rules_canvas = tk.Canvas(rules_group, highlightthickness=0)
+        self.rules_canvas = tk.Canvas(rules_group, highlightthickness=0, height=100)
         rules_scrollbar = ttk.Scrollbar(rules_group, orient="vertical", command=self.rules_canvas.yview)
         self.rules_scroll_frame = ttk.Frame(self.rules_canvas)
 
@@ -525,6 +563,11 @@ class MarkdownSanitizerGUI:
                 wraplength=370
             )
             desc_lbl.pack(anchor="w")
+
+            if rule_id == "geo_zones":
+                self.btn_geo_zones = ttk.Button(rule_card, command=self._edit_geo_zones)
+                self.btn_geo_zones.pack(anchor="w", padx=18, pady=(2, 0))
+                self._refresh_geo_button()
 
         # 4. Modo de Limpieza y Seudonimización
         mode_group = ttk.LabelFrame(right_frame, text=" 4. Modo de Anonimización ")
@@ -599,7 +642,8 @@ class MarkdownSanitizerGUI:
         # 3. BARRA INFERIOR: ESTADO, PROGRESO Y BOTONES PRINCIPALES
         # =========================================================================
         self.bottom_frame = tk.Frame(self.root, bg="#e2e8f0", padx=14, pady=10)
-        self.bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
+        # before=main_paned: la barra de acciones nunca queda fuera aunque falte alto
+        self.bottom_frame.pack(fill=tk.X, side=tk.BOTTOM, before=self.main_paned)
 
         self.progress_bar = ttk.Progressbar(self.bottom_frame, mode="determinate")
         self.progress_bar.pack(fill=tk.X, pady=(0, 6))
@@ -815,6 +859,51 @@ class MarkdownSanitizerGUI:
         except Exception as e:
             messagebox.showerror("Error al abrir carpeta", str(e))
 
+    def _refresh_geo_button(self):
+        self.btn_geo_zones.config(text=f"✏️ Editar zonas ({len(self.geo_zones)})")
+
+    def _edit_geo_zones(self):
+        """Ventana para editar la lista de zonas geográficas (una por línea)."""
+        win = tk.Toplevel(self.root)
+        win.title("Zonas geográficas a anonimizar")
+        win.transient(self.root)
+        win.grab_set()
+        self._center_window(win, 420, 520)
+        if self.logo_icon_img:
+            win.iconphoto(False, self.logo_icon_img)
+
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            frame,
+            text="Una zona por línea. Se ignoran mayúsculas y tildes;\nespacios y guiones son intercambiables.",
+        ).pack(anchor="w", pady=(0, 6))
+
+        txt_frame = ttk.Frame(frame)
+        txt_frame.pack(fill=tk.BOTH, expand=True)
+        txt = tk.Text(txt_frame, wrap=tk.NONE, font=("Segoe UI", 10), undo=True)
+        scroll = ttk.Scrollbar(txt_frame, orient=tk.VERTICAL, command=txt.yview)
+        txt.configure(yscrollcommand=scroll.set)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        txt.insert("1.0", "\n".join(self.geo_zones))
+
+        def _restore():
+            txt.delete("1.0", tk.END)
+            txt.insert("1.0", "\n".join(GEO_ZONES))
+
+        def _save():
+            self.geo_zones = [z.strip() for z in txt.get("1.0", tk.END).splitlines() if z.strip()]
+            self._refresh_geo_button()
+            self._save_config()
+            win.destroy()
+
+        btns = ttk.Frame(frame)
+        btns.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(btns, text="Restaurar lista completa", command=_restore).pack(side=tk.LEFT)
+        ttk.Button(btns, text="Guardar", style="Primary.TButton", command=_save).pack(side=tk.RIGHT)
+        ttk.Button(btns, text="Cancelar", command=win.destroy).pack(side=tk.RIGHT, padx=6)
+
     def _configure_sanitizer_from_ui(self) -> MarkdownSanitizer:
         mode = self.clean_mode_var.get()
         mask = self.custom_mask_var.get().strip() or None
@@ -828,6 +917,7 @@ class MarkdownSanitizerGUI:
             words = [w.strip() for w in custom_text.split(",") if w.strip()]
             san.set_custom_words(words)
 
+        san.set_geo_zones(self.geo_zones)
         return san
 
     # =========================================================================
@@ -1281,6 +1371,9 @@ class MarkdownSanitizerGUI:
                 self.generate_audit_var.set(bool(data["generate_audit"]))
             if "custom_words" in data:
                 self.txt_custom_words.insert(0, data["custom_words"])
+            if isinstance(data.get("geo_zones"), list):
+                self.geo_zones = [str(z) for z in data["geo_zones"]]
+                self._refresh_geo_button()
             if "rules" in data and isinstance(data["rules"], dict):
                 for r_id, val in data["rules"].items():
                     if r_id in self.rule_vars:
@@ -1302,6 +1395,7 @@ class MarkdownSanitizerGUI:
                 "make_backup": self.make_backup_var.get(),
                 "generate_audit": self.generate_audit_var.get(),
                 "custom_words": self.txt_custom_words.get(),
+                "geo_zones": self.geo_zones,
                 "rules": {r_id: var.get() for r_id, var in self.rule_vars.items()}
             }
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
