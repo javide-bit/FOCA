@@ -9,8 +9,8 @@ import sys
 import time
 from typing import List
 
-from sanitizer import MarkdownSanitizer
-from audit_report import AuditReporter
+from sanitizer import MarkdownSanitizer, APP_VERSION
+from audit_report import AuditReporter, calculate_sha256
 import file_handlers
 
 
@@ -59,7 +59,7 @@ def process_cli(args):
         print("[!] No se encontraron documentos compatibles (.md, .docx, .pdf, .txt) para procesar.")
         sys.exit(1)
 
-    print(f"🦭 FOCA v2.1 - Iniciando procesamiento de {len(files_to_process)} documento(s)...")
+    print(f"🦭 FOCA v{APP_VERSION} - Iniciando procesamiento de {len(files_to_process)} documento(s)...")
 
     if args.output_dir:
         os.makedirs(args.output_dir, exist_ok=True)
@@ -67,9 +67,18 @@ def process_cli(args):
     reporter = AuditReporter(mode=args.mode, mask=args.mask) if args.audit else None
     total_changes = 0
 
+    sin_texto = 0
     for fpath in files_to_process:
+        sha_original = calculate_sha256(fpath)  # antes de guardar: en modo sobrescribir se pierde
         try:
             content, doc_type = file_handlers.read_document_content(fpath)
+            if not file_handlers.tiene_texto(content):
+                sin_texto += 1
+                print(f"  [!] {fpath}: {file_handlers.AVISO_SIN_TEXTO}")
+                if reporter:
+                    reporter.add_entry(fpath, "", sha_original, {}, 0, status="SIN TEXTO (no anonimizado)")
+                continue
+
             result = sanitizer.sanitize(content)
             total_changes += result.total_changes
 
@@ -81,29 +90,14 @@ def process_cli(args):
             saved_path = file_handlers.save_sanitized_document(out_path, result.cleaned_text, doc_type)
 
             if reporter:
-                reporter.add_entry(
-                    original_path=fpath,
-                    output_path=saved_path,
-                    original_content=content,
-                    cleaned_content=result.cleaned_text,
-                    res_matches=result.matches_count,
-                    total_changes=result.total_changes,
-                    status="OK"
-                )
+                reporter.add_entry(fpath, saved_path, sha_original, result.matches_count,
+                                   result.total_changes, status="OK")
 
             print(f"  [OK] {fpath} ({doc_type.upper()}) -> {result.total_changes} cambios guardado en {saved_path}")
         except Exception as e:
             print(f"  [ERROR] {fpath}: {e}")
             if reporter:
-                reporter.add_entry(
-                    original_path=fpath,
-                    output_path="",
-                    original_content="",
-                    cleaned_content="",
-                    res_matches={},
-                    total_changes=0,
-                    status=f"Error: {e}"
-                )
+                reporter.add_entry(fpath, "", sha_original, {}, 0, status=f"Error: {e}")
 
     if reporter:
         target_dir = args.output_dir if args.output_dir else os.path.dirname(files_to_process[0])
@@ -120,6 +114,8 @@ def process_cli(args):
         print(f"[SEUDÓNIMOS] Tabla de correspondencias guardada en:\n  -> {pseudo_path}")
 
     print(f"\n[OK] Proceso completado. Modificaciones totales: {total_changes}")
+    if sin_texto:
+        print(f"[AVISO] {sin_texto} documento(s) sin texto NO se han anonimizado (ver SIN TEXTO arriba).")
 
 
 def main():
@@ -135,7 +131,7 @@ def main():
         launch_gui()
     else:
         parser = argparse.ArgumentParser(
-            description="🦭 FOCA v2.1 - Limpiador y anonimizador local de documentos (.md, .docx, .pdf, .txt)"
+            description=f"🦭 FOCA v{APP_VERSION} - Limpiador y anonimizador local de documentos (.md, .docx, .pdf, .txt)"
         )
         parser.add_argument("input", nargs="+", help="Documentos (.md, .docx, .pdf, .txt) o carpetas a procesar")
         parser.add_argument("-o", "--output-dir", help="Carpeta de salida (si se omite, sobrescribe)")

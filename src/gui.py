@@ -15,8 +15,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Set
 
-from sanitizer import MarkdownSanitizer, SanitizeResult, ChangeLogItem, GEO_ZONES
-from audit_report import AuditReporter
+from sanitizer import MarkdownSanitizer, SanitizeResult, ChangeLogItem, GEO_ZONES, APP_VERSION
+from audit_report import AuditReporter, calculate_sha256
 import file_handlers
 
 try:
@@ -39,7 +39,6 @@ else:
     ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
     CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(CONFIG_DIR, "foca_config.json")
-APP_VERSION = "2.1"
 
 
 class MarkdownSanitizerGUI:
@@ -948,6 +947,9 @@ class MarkdownSanitizerGUI:
         except Exception as e:
             messagebox.showerror("Error al leer archivo", f"No se pudo leer el archivo:\n{e}")
             return
+        if not file_handlers.tiene_texto(content):
+            messagebox.showwarning("Documento sin texto", file_handlers.AVISO_SIN_TEXTO)
+            return
 
         san = self._configure_sanitizer_from_ui()
         res = san.sanitize(content)
@@ -1145,9 +1147,19 @@ class MarkdownSanitizerGUI:
         total_redactions = 0
         summary_counts: Dict[str, int] = {}
 
+        sin_texto: List[str] = []
         for idx, file_path in enumerate(self.file_paths):
+            sha_original = calculate_sha256(file_path)  # antes de guardar: en modo sobrescribir se pierde
             try:
                 content, doc_type = file_handlers.read_document_content(file_path)
+                if not file_handlers.tiene_texto(content):
+                    sin_texto.append(os.path.basename(file_path))
+                    if reporter:
+                        reporter.add_entry(file_path, "", sha_original, {}, 0, status="SIN TEXTO (no anonimizado)")
+                    self.root.after(0, self._update_tree_item, file_path, "0", "⚠ Sin texto")
+                    progress = int(((idx + 1) / total_files) * 100)
+                    self.root.after(0, self._update_progress, progress, f"Procesando {idx+1}/{total_files}...")
+                    continue
                 res: SanitizeResult = san.sanitize(content)
                 total_redactions += res.total_changes
 
@@ -1164,15 +1176,8 @@ class MarkdownSanitizerGUI:
                     saved_path = file_handlers.save_sanitized_document(file_path, res.cleaned_text, doc_type)
 
                 if reporter:
-                    reporter.add_entry(
-                        original_path=file_path,
-                        output_path=saved_path,
-                        original_content=content,
-                        cleaned_content=res.cleaned_text,
-                        res_matches=res.matches_count,
-                        total_changes=res.total_changes,
-                        status="OK"
-                    )
+                    reporter.add_entry(file_path, saved_path, sha_original, res.matches_count,
+                                       res.total_changes, status="OK")
 
                 status_text = "Completado"
                 changes_text = f"{res.total_changes} cambios"
@@ -1180,15 +1185,7 @@ class MarkdownSanitizerGUI:
 
             except Exception as e:
                 if reporter:
-                    reporter.add_entry(
-                        original_path=file_path,
-                        output_path="",
-                        original_content="",
-                        cleaned_content="",
-                        res_matches={},
-                        total_changes=0,
-                        status=f"Error: {e}"
-                    )
+                    reporter.add_entry(file_path, "", sha_original, {}, 0, status=f"Error: {e}")
                 self.root.after(0, self._update_tree_item, file_path, "Error", str(e)[:15])
 
             progress = int(((idx + 1) / total_files) * 100)
@@ -1226,7 +1223,8 @@ class MarkdownSanitizerGUI:
             out_mode,
             out_dir,
             elapsed,
-            report_path
+            report_path,
+            sin_texto,
         )
 
     def _update_tree_item(self, iid, changes, status):
@@ -1245,14 +1243,15 @@ class MarkdownSanitizerGUI:
         self.btn_process.config(state=tk.NORMAL)
         self.btn_preview.config(state=tk.NORMAL)
 
-    def _finish_processing(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path):
+    def _finish_processing(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path, sin_texto=()):
         self._enable_buttons()
-        self.status_lbl.config(text=f"✓ Proceso finalizado en {elapsed}s. Total: {total_redactions} datos anonimizados.")
-        self._show_completion_dialog(total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path)
+        aviso = f" ⚠ {len(sin_texto)} sin texto (no anonimizados)." if sin_texto else ""
+        self.status_lbl.config(text=f"✓ Proceso finalizado en {elapsed}s. Total: {total_redactions} datos anonimizados.{aviso}")
+        self._show_completion_dialog(total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path, sin_texto)
 
-    def _show_completion_dialog(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path):
+    def _show_completion_dialog(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path, sin_texto=()):
         dlg = tk.Toplevel(self.root)
-        dlg.title("¡Proceso Completado con Éxito!")
+        dlg.title("Proceso terminado con avisos" if sin_texto else "¡Proceso Completado con Éxito!")
         dlg.geometry("540x460")
         dlg.minsize(500, 420)
         self._center_window(dlg, 540, 460)
@@ -1269,7 +1268,7 @@ class MarkdownSanitizerGUI:
 
         head_txt = tk.Frame(m_head, bg="#0b192c")
         head_txt.pack(side=tk.LEFT)
-        tk.Label(head_txt, text="¡Anonimización Completada!", font=("Segoe UI", 12, "bold"), fg="#38bdf8", bg="#0b192c").pack(anchor="w")
+        tk.Label(head_txt, text="Anonimización con avisos" if sin_texto else "¡Anonimización Completada!", font=("Segoe UI", 12, "bold"), fg="#38bdf8", bg="#0b192c").pack(anchor="w")
         tk.Label(head_txt, text=f"{total_files} documento(s) procesados en {elapsed} segundos", font=("Segoe UI", 9), fg="#94a3b8", bg="#0b192c").pack(anchor="w")
 
         body = tk.Frame(dlg, bg="#ffffff", padx=16, pady=12)
@@ -1283,6 +1282,10 @@ class MarkdownSanitizerGUI:
         txt_rep = tk.Text(box_frame, wrap=tk.WORD, font=("Segoe UI", 9), bg="#f8fafc", bd=0, padx=8, pady=6)
         txt_rep.pack(fill=tk.BOTH, expand=True)
 
+        if sin_texto:
+            txt_rep.tag_configure("aviso", foreground="#b91c1c", font=("Segoe UI", 9, "bold"))
+            txt_rep.insert(tk.END, f"⚠ NO ANONIMIZADOS ({len(sin_texto)}): {', '.join(sin_texto)}\n", "aviso")
+            txt_rep.insert(tk.END, file_handlers.AVISO_SIN_TEXTO + "\n\n", "aviso")
         if summary_counts:
             for cat, count in sorted(summary_counts.items(), key=lambda x: x[1], reverse=True):
                 txt_rep.insert(tk.END, f"• {cat}: {count} coincidencia(s)\n")

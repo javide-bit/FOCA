@@ -104,6 +104,40 @@ class TestMarkdownSanitizer(unittest.TestCase):
         self.assertEqual(res.cleaned_text.count("[PERSONA_2]"), 1)
         self.assertIn("Ana Maria LOPEZ RUIZ", res.pseudonym_map)
 
+    # --- Fugas detectadas con una denuncia real (DENUNCIA TIPO.pdf) ---
+    def test_domicilio_partido_en_dos_lineas(self):
+        text = ("con domicilio en Calle De\nFraga, Nº 5, P01 A, de Madrid, teléfono 666897125. \n"
+                "-- Que ha sido previamente informado")
+        res = self.sanitizer.sanitize(text)
+        for fuga in ("Fraga", "Nº 5", "P01 A"):
+            self.assertNotIn(fuga, res.cleaned_text)
+        self.assertIn("-- Que ha sido previamente informado", res.cleaned_text)
+
+    def test_direccion_en_el_relato(self):
+        text = ("en Vía publica urbana, Calle De Fraga, Número 5, Piso\nP01 A , de Madrid.\n"
+                "denunciar los hechos ocurrido en Calle De Fraga, entre las 20:25 horas y 20:51.")
+        res = self.sanitizer.sanitize(text)
+        for fuga in ("Fraga", "Número 5", "P01 A"):
+            self.assertNotIn(fuga, res.cleaned_text)
+        self.assertIn("entre las 20:25 horas", res.cleaned_text)
+
+    def test_fecha_nacimiento_con_coma_y_dia(self):
+        res = self.sanitizer.sanitize("nacido en Ucrania, el día 07/10/1963, hijo de Semen y Maria,")
+        self.assertNotIn("07/10/1963", res.cleaned_text)
+
+    def test_numeros_de_agente_y_poliza(self):
+        text = ("el Policía con C.P 132.048 y Policía en Prácticas con C.P. 152.278 se hacen cargo\n"
+                "Instructor: 152278 Atestado nº: 24879/26\n"
+                "con MUTUAMDRILEÑA, con póliza de seguro 4970038, sin que hayan podido tasar")
+        res = self.sanitizer.sanitize(text)
+        for fuga in ("132.048", "152.278", "152278", "4970038"):
+            self.assertNotIn(fuga, res.cleaned_text)
+        self.assertIn("Atestado nº: 24879/26", res.cleaned_text)  # referencia del caso: se conserva
+
+    def test_organismo_en_mayusculas_no_es_persona(self):
+        res = self.sanitizer.sanitize("se remite al ARCHIVO DE LAS DEPENDENCIAS, conforme a lo previsto")
+        self.assertIn("ARCHIVO DE LAS DEPENDENCIAS", res.cleaned_text)
+
     def test_geo_zones(self):
         self.sanitizer.set_rule_enabled("geo_zones", True)
         text = "Hechos en CASTILLA-LA MANCHA y Cáceres; traslado a Andalucía desde Castilla y León."

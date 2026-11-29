@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from sanitizer import APP_VERSION
+
 
 def calculate_sha256(filepath: str) -> str:
     """Calcula el hash SHA-256 de un archivo en disco."""
@@ -24,9 +26,9 @@ def calculate_sha256(filepath: str) -> str:
         return f"ERROR_HASH_{e}"
 
 
-def calculate_sha256_text(text: str) -> str:
-    """Calcula el hash SHA-256 de un texto en memoria."""
-    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+def _corto(sha: str) -> str:
+    """Hash abreviado para la tabla; deja tal cual los marcadores ('-', errores)."""
+    return f"{sha[:16]}..." if len(sha) == 64 else sha
 
 
 @dataclass
@@ -47,9 +49,12 @@ class AuditReporter:
         self.start_timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
         self.entries: List[FileAuditEntry] = []
 
-    def add_entry(self, original_path: str, output_path: str, original_content: str, cleaned_content: str, res_matches: Dict[str, int], total_changes: int, status: str = "OK"):
-        sha_orig = calculate_sha256_text(original_content)
-        sha_clean = calculate_sha256_text(cleaned_content)
+    def add_entry(self, original_path: str, output_path: str, sha256_original: str,
+                  res_matches: Dict[str, int], total_changes: int, status: str = "OK"):
+        """sha256_original: hash del fichero original calculado ANTES de guardar
+        (en modo sobrescribir el original ya no existe cuando se llama aquí)."""
+        sha_orig = sha256_original
+        sha_clean = calculate_sha256(output_path) if output_path else "-"
         self.entries.append(FileAuditEntry(
             original_path=original_path,
             output_path=output_path,
@@ -69,7 +74,7 @@ class AuditReporter:
                 global_breakdown[k] = global_breakdown.get(k, 0) + v
 
         lines = [
-            "# 🛡️ Certificado de Auditoría y Anonimización - FOCA v2.0",
+            f"# 🛡️ Certificado de Auditoría y Anonimización - FOCA v{APP_VERSION}",
             "",
             "> **Garantía de Privacidad**: Procesamiento ejecutado 100% en local y sin conexión a internet.",
             "> Conforme a los principios de minimización de datos y privacidad desde el diseño (RGPD Art. 5, 25 y 32).",
@@ -107,7 +112,7 @@ class AuditReporter:
         for e in self.entries:
             orig_name = os.path.basename(e.original_path)
             lines.append(
-                f"| `{orig_name}` | `{e.sha256_original[:16]}...` | `{e.sha256_cleaned[:16]}...` | **{e.total_redactions}** |"
+                f"| `{orig_name}` | `{_corto(e.sha256_original)}` | `{_corto(e.sha256_cleaned)}` | **{e.total_redactions}** |"
             )
 
         lines.extend([
@@ -127,7 +132,7 @@ class AuditReporter:
         lines.extend([
             "",
             "---",
-            "*Informe generado automáticamente por FOCA v2.0 - Limpiador y Anonimizador Local de Documentos.*"
+            f"*Informe generado automáticamente por FOCA v{APP_VERSION} - Limpiador y Anonimizador Local de Documentos.*"
         ])
 
         return "\n".join(lines)

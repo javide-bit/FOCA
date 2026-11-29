@@ -14,7 +14,7 @@ SRC = os.path.join(ROOT, "src")
 
 
 def app_version() -> str:
-    with open(os.path.join(SRC, "gui.py"), encoding="utf-8") as f:
+    with open(os.path.join(SRC, "sanitizer.py"), encoding="utf-8") as f:
         return re.search(r'^APP_VERSION = "([^"]+)"', f.read(), re.M).group(1)
 
 

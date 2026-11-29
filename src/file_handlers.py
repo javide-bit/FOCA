@@ -4,7 +4,19 @@ Soporta lectura y extracción de texto de Markdown (.md), texto plano (.txt, .lo
 """
 
 import os
+import re
 from typing import Tuple, Optional
+
+
+def tiene_texto(content: str) -> bool:
+    """False si el documento no tiene texto que anonimizar (p. ej. PDF escaneado o con el
+    texto convertido en trazos: solo quedan los marcadores '<!-- Página N -->')."""
+    sin_marcadores = re.sub(r"<!--\s*P[áa]gina\s+\d+\s*-->", "", content)
+    return bool(sin_marcadores.strip())
+
+
+AVISO_SIN_TEXTO = ("SIN TEXTO: el PDF no tiene capa de texto (escaneado o texto como imagen). "
+                   "Conviértelo antes con KIWI (OCR) y anonimiza el .md resultante.")
 
 
 def is_supported_file(filepath: str) -> bool:

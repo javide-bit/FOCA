@@ -4,6 +4,8 @@ Especializado en protección de documentos oficiales, electorales, policiales y 
 Soporta sustitución por etiquetas, borrado y seudonimización consistente (PERSONA_1, PERSONA_2...).
 """
 
+APP_VERSION = "2.1"  # versión única de FOCA (GUI, CLI, certificado y build)
+
 import json
 import re
 from dataclasses import dataclass, field
@@ -17,7 +19,7 @@ EXCLUDED_OFFICIAL_KEYWORDS = {
     "SUBDELEGACION", "SUBDELEGACIÓN", "SECRETARIA", "SECRETARÍA", "BRIGADA",
     "PLANTILLA", "UNIDAD", "SECTOR", "DISTRITO", "AYUNTAMIENTO", "GOBIERNO",
     "ESTADO", "CONGRESO", "SENADO", "OFICIO", "ATESTADO", "DILIGENCIA",
-    "INSPECTOR", "AGENTE", "SECRETARIO", "INSTRUCTOR", "PROVINCIA", "MUNICIPIO",
+    "ARCHIVO", "DEPENDENCIA", "INSPECTOR", "AGENTE", "SECRETARIO", "INSTRUCTOR", "PROVINCIA", "MUNICIPIO",
     "LOCALIDAD", "FECHA", "HORA", "PAGINA", "PÁGINA", "IMAGEN", "DOCUMENTO",
     "RELACION", "RELACIÓN", "FILIACION", "FILIACIÓN", "PERSONAS IMPLICADAS",
     "INTERVENCION", "INTERVENCIÓN", "HECHOS POLICIALES", "CLASE DE ACTUACION",
@@ -104,6 +106,7 @@ class MarkdownSanitizer:
         "iban",
         "ssn_es",
         "license_plate",
+        "ref_numbers",
         "filiation_names",
         "parents_names",
         "addresses",
@@ -119,13 +122,13 @@ class MarkdownSanitizer:
 
     PRESETS = {
         "recommended": [
-            "dni_nie_cif", "iban", "ssn_es", "license_plate", "filiation_names",
+            "dni_nie_cif", "iban", "ssn_es", "license_plate", "ref_numbers", "filiation_names",
             "parents_names", "addresses", "birth_details", "names_caps",
             "email", "phone", "ip_address", "api_key_token"
         ],
         "maximum": [
             "yaml_frontmatter", "html_comments", "dni_nie_cif", "iban", "ssn_es",
-            "license_plate", "filiation_names", "parents_names", "addresses",
+            "license_plate", "ref_numbers", "filiation_names", "parents_names", "addresses",
             "birth_details", "geo_zones", "names_caps", "email", "phone", "ip_address",
             "credit_card", "api_key_token"
         ],
@@ -133,7 +136,7 @@ class MarkdownSanitizer:
             "dni_nie_cif", "email", "phone"
         ],
         "electoral_police": [
-            "dni_nie_cif", "iban", "ssn_es", "license_plate", "filiation_names",
+            "dni_nie_cif", "iban", "ssn_es", "license_plate", "ref_numbers", "filiation_names",
             "parents_names", "addresses", "birth_details", "geo_zones", "names_caps",
             "phone", "email"
         ]
@@ -190,6 +193,14 @@ class MarkdownSanitizer:
                 default_replacement="[MATRICULA_ELIMINADA]",
                 enabled=True,
                 category="Vehículos",
+            ),
+            "ref_numbers": SanitizeRule(
+                id="ref_numbers",
+                name="Números de Agente (C.P./TIP) y Pólizas",
+                description="Detecta el número tras 'C.P.', 'TIP', 'carné profesional', 'Instructor:', 'Secretario:' o 'póliza' (conserva la etiqueta y el nº de atestado)",
+                default_replacement="[REFERENCIA_ELIMINADA]",
+                enabled=True,
+                category="Oficial",
             ),
             "filiation_names": SanitizeRule(
                 id="filiation_names",
@@ -451,6 +462,28 @@ class MarkdownSanitizer:
                     record_change("license_plate", m, rep)
                     body = body.replace(m, rep)
 
+        # 5b. Números de agente (C.P./TIP/carné profesional, Instructor/Secretario) y pólizas:
+        # se conserva la etiqueta y se sustituye solo el número.
+        if self.rules.get("ref_numbers") and self.rules["ref_numbers"].enabled:
+            pattern_ref = re.compile(
+                r"(?i)\b((?:C\.\s?P\.?|T\.\s?I\.\s?P\.?|TIP|carn[eé]\s+profesional|Instructor|Secretario"
+                r"|p[oó]liza(?:\s+de\s+seguro)?)\s*(?:n[ºo°]\.?)?\s*[:.]?\s*)"
+                r"(\d{1,3}(?:\.\d{3})+|\d{4,10})\b"
+            )
+            ref_count = 0
+
+            def replace_ref(match):
+                nonlocal ref_count
+                ref_count += 1
+                rep = self._get_entity_rep("REFERENCIA", "ref_numbers", match.group(2))
+                record_change("ref_numbers", match.group(2), rep)
+                return match.group(1) + rep
+
+            body = pattern_ref.sub(replace_ref, body)
+            if ref_count:
+                counts[self.rules["ref_numbers"].name] = ref_count
+                total_changes += ref_count
+
         # 6. Nombres en Filiaciones e Identificaciones Policiales / Electorales
         if self.rules.get("filiation_names") and self.rules["filiation_names"].enabled:
             pattern = re.compile(
@@ -487,7 +520,10 @@ class MarkdownSanitizer:
         # 8. Domicilios y Direcciones Privadas
         if self.rules.get("addresses") and self.rules["addresses"].enabled:
             pattern = re.compile(
-                r"(?i)\b(con\s+domicilio\s+en\s+)([^\n\r\|\.]{4,80}?)(?=,?\s*(?:tel[eé]fono|nacido|con\s+DNI|hijo|\.\s|\n|\r|\||$))"
+                # El domicilio puede seguir en la línea siguiente ("Calle De\nFraga, Nº 5"):
+                # se corta en párrafo nuevo, línea '--', punto final o el siguiente dato.
+                r"(?i)\b(con\s+domicilio\s+en\s+)([^\|\.]{4,120}?)"
+                r"(?=,?\s*(?:tel[eé]fono|nacid[oa]|con\s+DNI|con\s+NIE|hij[oa]|\.(?:\s|$)|\n\s*\n|\n\s*-|\||$))"
             )
             matches = pattern.findall(body)
             if matches:
@@ -502,10 +538,34 @@ class MarkdownSanitizer:
                 else:
                     body = pattern.sub(lambda m: f"{m.group(1)}{self._get_entity_rep('DOMICILIO', 'addresses', m.group(2).strip())}", body)
 
+            # Direcciones citadas en el relato ("en Calle De Fraga, Número 5, Piso P01 A"):
+            # tipo de vía en mayúscula + nombre + número y piso opcionales.
+            pattern_via = re.compile(
+                r"\b(?:Calle|C/|Avda\.|Avenida|Plaza|Pza\.|Paseo|Camino|Carretera|Ctra\.|Ronda|Traves[ií]a|Glorieta|Urbanizaci[oó]n)"
+                r"\s+(?:(?:[Dd]e|[Dd]el)\s+(?:(?:la|las|los|La|Las|Los)\s+)?)?"
+                r"[A-ZÁÉÍÓÚÑ][\wáéíóúñ]*(?:\s+(?:(?:de|del|y)\s+(?:(?:la|las|los)\s+)?)?[A-ZÁÉÍÓÚÑ][\wáéíóúñ]*){0,3}"
+                r"(?:\s*,?\s*(?:N[ºo°]\.?|[Nn][úu]m(?:ero)?\.?)\s*\d+\s*[A-Za-z]?\b)?"
+                r"(?:\s*,?\s*(?:Piso|Planta|Puerta|Pta\.|Esc(?:alera)?\.?)?\s*(?:P\d{1,2}|\d{1,2}º)(?:\s+[A-Z]\b)?)?"
+            )
+            via_count = 0
+
+            def replace_via(match):
+                nonlocal via_count
+                via_count += 1
+                rep = self._get_entity_rep("DOMICILIO", "addresses", match.group(0))
+                record_change("addresses", match.group(0), rep)
+                return rep
+
+            body = pattern_via.sub(replace_via, body)
+            if via_count:
+                name = self.rules["addresses"].name
+                counts[name] = counts.get(name, 0) + via_count
+                total_changes += via_count
+
         # 9. Fechas y Lugares de Nacimiento
         if self.rules.get("birth_details") and self.rules["birth_details"].enabled:
             pattern = re.compile(
-                r"(?i)\b(nacid[oa]\s+en\s+)([A-ZÁÉÍÓÚÑa-záéíóúñ\s\(\)]{2,35}?)\s+(?:el(?:\s+d[ií]a)?\s+)(\d{1,2}[\/\.-]\d{1,2}[\/\.-]\d{2,4})"
+                r"(?i)\b(nacid[oa]\s+en\s+)([A-ZÁÉÍÓÚÑa-záéíóúñ\s\(\)]{2,35}?),?\s+(?:el(?:\s+d[ií]a)?\s+)(\d{1,2}[\/\.-]\d{1,2}[\/\.-]\d{2,4})"
             )
             matches = pattern.findall(body)
             if matches:

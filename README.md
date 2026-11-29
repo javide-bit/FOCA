@@ -61,8 +61,9 @@ Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él
 | **Matrículas de Vehículos** | Matrículas formato moderno y clásico | `1234 BCD`, `M-1234-AB`, `GR-5678-CD` |
 | **Nombres en Filiaciones** | Identificados en vía pública, denunciantes, filiados | `Identificado en vía pública LAURA GOMEZ PEREZ` |
 | **Nombres de Padres** | Filiación familiar | `hijo de PEDRO Y MARIA`, `hija de Juan y Carmen` |
-| **Domicilios y Direcciones** | Calles, avenidas y números de vivienda | `con domicilio en CALLE ALTA 5 P01, GRANADA` |
+| **Domicilios y Direcciones** | Tras 'con domicilio en' (aunque siga en la línea siguiente) y vías citadas en el relato con número y piso | `con domicilio en CALLE ALTA 5 P01, GRANADA`, `Calle De Fraga, Número 5, Piso P01 A` |
 | **Fechas/Lugares de Nacimiento** | Datos de natalidad en atestados y formularios | `nacido en MADRID el 01/01/1980` |
+| **Números de Agente y Pólizas** | Número tras `C.P.`, `TIP`, `carné profesional`, `Instructor:`, `Secretario:` o `póliza` (conserva la etiqueta y el nº de atestado) | `C.P. 132.048`, `póliza de seguro 4970038` |
 | **Zonas Geográficas** | CCAA, ciudades autónomas y provincias (lista editable con "✏️ Editar zonas"; ignora tildes y mayúsculas). Desactivada en el perfil Recomendado | `Andalucía`, `CACERES`, `Castilla-La Mancha` |
 | **Nombres de Personas** | Formato mixto ('Nombre APELLIDOS') o mayúsculas | `Ana Maria LOPEZ RUIZ`, `Carlos SANCHEZ DIAZ` |
 | **Teléfonos** | Móviles y fijos (+34, 6xx, 7xx, 8xx, 9xx) | `+34 612 34 56 78`, `912345678` |
@@ -75,6 +76,8 @@ Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él
 | **Términos personalizados** | Palabras o nombres configurables por el usuario | Nombres de proyectos, empresas o clientes |
 
 ---
+
+> **PDF escaneados o con el texto como imagen**: FOCA no hace OCR. Si un PDF no tiene capa de texto, lo marca como **SIN TEXTO**, no genera un `.md` vacío y lo indica en el certificado. Conviértelo antes con KIWI (OCR) y anonimiza el `.md` resultante.
 
 ## ⚙️ Modos de Anonimización
 
