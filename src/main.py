@@ -59,7 +59,7 @@ def process_cli(args):
         print("[!] No se encontraron documentos compatibles (.md, .docx, .pdf, .txt) para procesar.")
         sys.exit(1)
 
-    print(f"🦭 FOCA v2.0 - Iniciando procesamiento de {len(files_to_process)} documento(s)...")
+    print(f"🦭 FOCA v2.1 - Iniciando procesamiento de {len(files_to_process)} documento(s)...")
 
     if args.output_dir:
         os.makedirs(args.output_dir, exist_ok=True)
@@ -135,7 +135,7 @@ def main():
         launch_gui()
     else:
         parser = argparse.ArgumentParser(
-            description="🦭 FOCA v2.0 - Limpiador y anonimizador local de documentos (.md, .docx, .pdf, .txt)"
+            description="🦭 FOCA v2.1 - Limpiador y anonimizador local de documentos (.md, .docx, .pdf, .txt)"
         )
         parser.add_argument("input", nargs="+", help="Documentos (.md, .docx, .pdf, .txt) o carpetas a procesar")
         parser.add_argument("-o", "--output-dir", help="Carpeta de salida (si se omite, sobrescribe)")

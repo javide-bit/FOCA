@@ -31,9 +31,15 @@ try:
 except ImportError:
     HAS_SVTTK = False
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.path.join(APP_DIR, "foca_config.json")
-APP_VERSION = "2.0"
+if getattr(sys, "frozen", False):
+    # Ejecutable PyInstaller: logos dentro del bundle, config junto al .exe (portable, sobrevive al cierre)
+    ASSETS_DIR = os.path.join(sys._MEIPASS, "assets")
+    CONFIG_DIR = os.path.dirname(sys.executable)
+else:
+    ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(CONFIG_DIR, "foca_config.json")
+APP_VERSION = "2.1"
 
 
 class MarkdownSanitizerGUI:
@@ -105,10 +111,10 @@ class MarkdownSanitizerGUI:
 
     def _load_app_icons(self):
         """Carga el icono y favicon del logo de la foca."""
-        ico_path = os.path.join(APP_DIR, "foca-logo.ico")
-        png_64 = os.path.join(APP_DIR, "foca-logo-64.png")
-        png_48 = os.path.join(APP_DIR, "foca-logo-48.png")
-        png_128 = os.path.join(APP_DIR, "foca-logo-128.png")
+        ico_path = os.path.join(ASSETS_DIR, "foca-logo.ico")
+        png_64 = os.path.join(ASSETS_DIR, "foca-logo-64.png")
+        png_48 = os.path.join(ASSETS_DIR, "foca-logo-48.png")
+        png_128 = os.path.join(ASSETS_DIR, "foca-logo-128.png")
 
         if os.path.exists(ico_path):
             try:

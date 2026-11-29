@@ -77,10 +77,7 @@ def generate_assets():
     ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     img_transparent.save("foca-logo.ico", format="ICO", sizes=ico_sizes)
     print("Guardado: foca-logo.ico (con tamaños 16, 24, 32, 48, 64, 128, 256)")
-
-    # También favicon.ico
-    img_transparent.save("favicon.ico", format="ICO", sizes=ico_sizes)
-    print("Guardado: favicon.ico")
+    print("Copia foca-logo.ico y foca-logo-{32,48,64,128}.png a src/assets/ para que los use la app.")
 
 if __name__ == "__main__":
     generate_assets()

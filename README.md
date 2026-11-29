@@ -1,4 +1,4 @@
-# <img src="foca-logo-64.png" width="48" height="48" alt="FOCA Logo" style="vertical-align: middle;"> FOCA v2.0 - Limpiador y Anonimizador Local de Documentos
+# <img src="src/assets/foca-logo-64.png" width="48" height="48" alt="FOCA Logo" style="vertical-align: middle;"> FOCA v2.1 - Limpiador y Anonimizador Local de Documentos
 
 Herramienta **100% local, offline y privada**, sin conexión a internet ni dependencias externas obligatorias, diseñada para buscar, eliminar, seudonimizar y auditar datos personales, sensibles y oficiales en documentos de múltiples formatos de forma segura y rápida.
 
@@ -40,11 +40,11 @@ Herramienta **100% local, offline y privada**, sin conexión a internet ni depen
 Haz doble clic en el archivo **`ejecutar.bat`**. Se abrirá directamente la interfaz gráfica de escritorio.
 
 ### Opción 2: Compilar como `.exe` portable
-Haz doble clic en **`compilar_exe.bat`**. Se generará el ejecutable en `dist/FOCA/FOCA.exe`.
+Haz doble clic en **`compilar_exe.bat`**. Se genera un único `deploy/v<versión>/FOCA.exe` autocontenido: no necesita Python, dependencias ni internet. Cópialo a cualquier equipo Windows (o a un USB) y ejecútalo; guarda su configuración (`foca_config.json`) a su lado.
 
 ### Opción 3: Desde la consola / terminal
 ```bash
-python main.py
+python src/main.py
 ```
 
 Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él, FOCA usa el tema clásico.
@@ -89,14 +89,27 @@ Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él
 
 ```bash
 # Anonimizar aplicando el perfil recomendado y generando certificado de auditoría SHA-256:
-python main.py ./mis_documentos -o ./documentos_limpios --preset recommended --audit
+python src/main.py ./mis_documentos -o ./documentos_limpios --preset recommended --audit
 
 # Seudonimización consistente exportando tabla de correspondencias en JSON:
-python main.py ./atestado.docx -o ./limpios -m pseudonym --export-pseudonyms
+python src/main.py ./atestado.docx -o ./limpios -m pseudonym --export-pseudonyms
 
 # Procesar archivos PDF o Word directamente:
-python main.py ./informe.pdf -o ./informes_limpios
+python src/main.py ./informe.pdf -o ./informes_limpios
 
 # Eliminar completamente los datos en vez de sustituir por etiquetas:
-python main.py ./notas.md -m delete
+python src/main.py ./notas.md -m delete
+```
+
+---
+
+## 📁 Estructura del proyecto
+
+```
+src/            código fuente (lo único que se edita)
+src/assets/     iconos que usa la app y se empaquetan en el .exe
+branding/       logos originales y prepare_assets.py (regenera iconos)
+tests/          pruebas: python -m unittest discover -s tests
+tools/          build_exe.py (compilación con PyInstaller)
+deploy/vX.Y/    FOCA.exe generado (fuera de git; no editar a mano)
 ```
