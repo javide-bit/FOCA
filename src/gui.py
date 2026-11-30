@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Set
 
@@ -158,7 +159,7 @@ class MarkdownSanitizerGUI:
                         decoded_files.append(os.path.normpath(f))
                     self._process_incoming_files_list(decoded_files)
 
-                windnd.hook_dropfiles(self.root, func=_on_drop)
+                windnd.hook_dropfiles(self.root, func=_on_drop, force_unicode=True)
             except Exception:
                 pass
 
@@ -234,7 +235,7 @@ class MarkdownSanitizerGUI:
         )
 
         self.style.configure(
-            "Preset.TButton",
+            "RuleSelection.TButton",
             font=("Segoe UI", 8),
             padding=(4, 2),
             background="#1e293b" if self.dark_mode else "#e0f2fe",
@@ -272,12 +273,12 @@ class MarkdownSanitizerGUI:
         # Los estilos propios heredan el aspecto de los botones Sun Valley
         for name, base in (("Primary.TButton", "Accent.TButton"),
                            ("Secondary.TButton", "TButton"),
-                           ("Preset.TButton", "TButton")):
+                           ("RuleSelection.TButton", "TButton")):
             self.style.layout(name, self.style.layout(base))
             self.style.configure(name, **(self.style.configure(base) or {}))
             self.style.map(name, **self.style.map(base))
         self.style.configure("Primary.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 6))
-        self.style.configure("Preset.TButton", padding=(6, 1))
+        self.style.configure("RuleSelection.TButton", padding=(6, 1))
         self.style.configure("Treeview", rowheight=28)
 
         bg = "#1c1c1c" if self.dark_mode else "#fafafa"   # fondo de sv-ttk
@@ -515,16 +516,10 @@ class MarkdownSanitizerGUI:
         rules_group = ttk.LabelFrame(right_frame, text=" 3. Reglas de Detección y Anonimización ")
         rules_group.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        preset_bar = ttk.Frame(rules_group)
-        preset_bar.pack(fill=tk.X, padx=6, pady=(4, 2))
-
-        ttk.Label(preset_bar, text="Perfiles:", font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(preset_bar, text="🛡️ Recomendado", style="Preset.TButton", command=lambda: self._apply_preset("recommended")).pack(side=tk.LEFT, padx=1)
-        ttk.Button(preset_bar, text="🔒 Máximo", style="Preset.TButton", command=lambda: self._apply_preset("maximum")).pack(side=tk.LEFT, padx=1)
-        ttk.Button(preset_bar, text="⚡ Básico", style="Preset.TButton", command=lambda: self._apply_preset("basic")).pack(side=tk.LEFT, padx=1)
-        ttk.Button(preset_bar, text="👮 Policial/Electoral", style="Preset.TButton", command=lambda: self._apply_preset("electoral_police")).pack(side=tk.LEFT, padx=1)
-        ttk.Button(preset_bar, text="✓ Todas", style="Preset.TButton", command=self._select_all_rules).pack(side=tk.RIGHT, padx=1)
-        ttk.Button(preset_bar, text="✗ Ninguna", style="Preset.TButton", command=self._deselect_all_rules).pack(side=tk.RIGHT, padx=1)
+        rule_actions = ttk.Frame(rules_group)
+        rule_actions.pack(fill=tk.X, padx=6, pady=(4, 2))
+        ttk.Button(rule_actions, text="✓ Todas", style="RuleSelection.TButton", command=self._select_all_rules).pack(side=tk.RIGHT, padx=1)
+        ttk.Button(rule_actions, text="✗ Ninguna", style="RuleSelection.TButton", command=self._deselect_all_rules).pack(side=tk.RIGHT, padx=1)
 
         self.rules_canvas = tk.Canvas(rules_group, highlightthickness=0, height=100)
         rules_scrollbar = ttk.Scrollbar(rules_group, orient="vertical", command=self.rules_canvas.yview)
@@ -596,7 +591,7 @@ class MarkdownSanitizerGUI:
         pseudo_box.pack(fill=tk.X, padx=26, pady=(0, 2))
         ttk.Checkbutton(
             pseudo_box,
-            text="Exportar tabla de correspondencias JSON (para trazabilidad autorizada)",
+            text="Exportar la tabla de correspondencias JSON en una carpeta aparte",
             variable=self.export_pseudonyms_var,
         ).pack(anchor="w")
 
@@ -710,13 +705,6 @@ class MarkdownSanitizerGUI:
         self.root.bind("<Control-P>", lambda e: self._show_preview())
         self.root.bind("<F1>", lambda e: self._show_about_dialog())
         self.root.bind("<Control-Return>", lambda e: self._start_processing_thread())
-
-    def _apply_preset(self, preset_name: str):
-        if preset_name in self.sanitizer.PRESETS:
-            active_ids = set(self.sanitizer.PRESETS[preset_name])
-            for r_id, var in self.rule_vars.items():
-                var.set(r_id in active_ids)
-            self._update_status_stats()
 
     def _select_all_rules(self):
         for var in self.rule_vars.values():
@@ -952,7 +940,28 @@ class MarkdownSanitizerGUI:
             return
 
         san = self._configure_sanitizer_from_ui()
-        res = san.sanitize(content)
+        preview_files = list(self.file_paths)
+        if file_path not in preview_files:
+            preview_files.append(file_path)
+        preview_contents = []
+        selected_index = 0
+        for path in preview_files:
+            if path == file_path:
+                selected_index = len(preview_contents)
+                preview_contents.append(content)
+            else:
+                try:
+                    neighbor, _ = file_handlers.read_document_content(path)
+                    if file_handlers.tiene_texto(neighbor):
+                        preview_contents.append(neighbor)
+                except (OSError, ValueError):
+                    continue
+        try:
+            batch = san.sanitize_batch(preview_contents)
+            res = batch.results[selected_index]
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Error de anonimización", str(e))
+            return
 
         prev_win = tk.Toplevel(self.root)
         prev_win.title(f"Vista Previa y Comparación: {os.path.basename(file_path)}")
@@ -1090,9 +1099,14 @@ class MarkdownSanitizerGUI:
             messagebox.showinfo("Copiado", "¡El texto limpio ha sido copiado al portapapeles!", parent=prev_win)
 
         def _save_single_file():
+            if selected_index in batch.police_documents:
+                suggested_name = file_handlers.acta_result_path(".", file_path,
+                    res.path_contains_name(Path(file_path).stem), set()).name
+            else:
+                suggested_name = f"anonimizado_{os.path.basename(file_path)}.md"
             save_path = filedialog.asksaveasfilename(
                 title="Guardar documento anonimizado como",
-                initialfile=f"anonimizado_{os.path.basename(file_path)}.md",
+                initialfile=suggested_name,
                 filetypes=[("Archivos Markdown", "*.md"), ("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")],
                 parent=prev_win
             )
@@ -1148,7 +1162,8 @@ class MarkdownSanitizerGUI:
         summary_counts: Dict[str, int] = {}
 
         sin_texto: List[str] = []
-        for idx, file_path in enumerate(self.file_paths):
+        documents = []
+        for file_path in self.file_paths:
             sha_original = calculate_sha256(file_path)  # antes de guardar: en modo sobrescribir se pierde
             try:
                 content, doc_type = file_handlers.read_document_content(file_path)
@@ -1157,18 +1172,45 @@ class MarkdownSanitizerGUI:
                     if reporter:
                         reporter.add_entry(file_path, "", sha_original, {}, 0, status="SIN TEXTO (no anonimizado)")
                     self.root.after(0, self._update_tree_item, file_path, "0", "⚠ Sin texto")
-                    progress = int(((idx + 1) / total_files) * 100)
-                    self.root.after(0, self._update_progress, progress, f"Procesando {idx+1}/{total_files}...")
                     continue
-                res: SanitizeResult = san.sanitize(content)
+                documents.append((file_path, sha_original, content, doc_type))
+            except Exception as e:
+                if reporter:
+                    reporter.add_entry(file_path, "", sha_original, {}, 0, status=f"Error: {e}")
+                self.root.after(0, self._update_tree_item, file_path, "Error", str(e)[:15])
+
+        acta_report_paths = []
+        try:
+            batch = san.sanitize_batch([content for _, _, content, _ in documents])
+            if batch.police_documents:
+                folders = {Path(out_dir if out_mode == "new_folder" else Path(documents[i][0]).parent).resolve()
+                           for i in batch.police_documents}
+                if any(Path(path).resolve() == folder / "informe.md" for folder in folders for path in self.file_paths):
+                    raise ValueError("informe.md está en la lista de entrada. Elige otra carpeta de salida para el lote.")
+                file_handlers.save_acta_reports(batch, folders)
+                acta_report_paths = [str(folder / "informe.md") for folder in sorted(folders)]
+        except (OSError, ValueError) as e:
+            self.root.after(0, messagebox.showerror, "Error de anonimización", str(e))
+            self.root.after(0, self._enable_buttons)
+            return
+
+        used_paths = set()
+        for idx, ((file_path, sha_original, _, doc_type), res) in enumerate(zip(documents, batch.results)):
+            try:
                 total_redactions += res.total_changes
 
                 for k, v in res.matches_count.items():
                     summary_counts[k] = summary_counts.get(k, 0) + v
 
                 # Determinar ruta destino
-                if out_mode == "new_folder":
-                    dest_file = os.path.join(out_dir, os.path.basename(file_path))
+                if idx in batch.police_documents:
+                    dest_file = file_handlers.acta_result_path(out_dir if out_mode == "new_folder" else Path(file_path).parent,
+                         file_path, res.path_contains_name(Path(file_path).stem), used_paths)
+                    file_handlers.write_atomic(dest_file, res.cleaned_text)
+                    saved_path = str(dest_file)
+                elif out_mode == "new_folder":
+                    dest_file = file_handlers.result_path(out_dir, file_path,
+                                                          res.path_contains_name(os.path.basename(file_path)))
                     saved_path = file_handlers.save_sanitized_document(dest_file, res.cleaned_text, doc_type)
                 else:
                     if make_backup:
@@ -1177,7 +1219,8 @@ class MarkdownSanitizerGUI:
 
                 if reporter:
                     reporter.add_entry(file_path, saved_path, sha_original, res.matches_count,
-                                       res.total_changes, status="OK")
+                                       res.total_changes, status="OK",
+                                       document_label=f"Documento {idx + 1}" if idx in batch.police_documents else None)
 
                 status_text = "Completado"
                 changes_text = f"{res.total_changes} cambios"
@@ -1185,7 +1228,10 @@ class MarkdownSanitizerGUI:
 
             except Exception as e:
                 if reporter:
-                    reporter.add_entry(file_path, "", sha_original, {}, 0, status=f"Error: {e}")
+                    is_acta = idx in batch.police_documents
+                    reporter.add_entry(file_path, "", sha_original, {}, 0,
+                                       status="Error al guardar" if is_acta else f"Error: {e}",
+                                       document_label=f"Documento {idx + 1}" if is_acta else None)
                 self.root.after(0, self._update_tree_item, file_path, "Error", str(e)[:15])
 
             progress = int(((idx + 1) / total_files) * 100)
@@ -1208,7 +1254,7 @@ class MarkdownSanitizerGUI:
             try:
                 target_folder = out_dir if out_mode == "new_folder" else os.path.dirname(self.file_paths[0])
                 ts_str = time.strftime("%Y%m%d_%H%M%S")
-                pseudo_path = os.path.join(target_folder, f"correspondencias_seudonimos_{ts_str}.json")
+                pseudo_path = file_handlers.pseudonym_export_path(target_folder, ts_str)
                 san.export_pseudonyms_json(pseudo_path)
             except Exception:
                 pass
@@ -1225,6 +1271,7 @@ class MarkdownSanitizerGUI:
             elapsed,
             report_path,
             sin_texto,
+            acta_report_paths,
         )
 
     def _update_tree_item(self, iid, changes, status):
@@ -1243,13 +1290,16 @@ class MarkdownSanitizerGUI:
         self.btn_process.config(state=tk.NORMAL)
         self.btn_preview.config(state=tk.NORMAL)
 
-    def _finish_processing(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path, sin_texto=()):
+    def _finish_processing(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed,
+                           report_path, sin_texto=(), acta_report_paths=()):
         self._enable_buttons()
         aviso = f" ⚠ {len(sin_texto)} sin texto (no anonimizados)." if sin_texto else ""
         self.status_lbl.config(text=f"✓ Proceso finalizado en {elapsed}s. Total: {total_redactions} datos anonimizados.{aviso}")
-        self._show_completion_dialog(total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path, sin_texto)
+        self._show_completion_dialog(total_files, total_redactions, summary_counts, out_mode, out_dir,
+                                     elapsed, report_path, sin_texto, acta_report_paths)
 
-    def _show_completion_dialog(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed, report_path, sin_texto=()):
+    def _show_completion_dialog(self, total_files, total_redactions, summary_counts, out_mode, out_dir, elapsed,
+                                report_path, sin_texto=(), acta_report_paths=()):
         dlg = tk.Toplevel(self.root)
         dlg.title("Proceso terminado con avisos" if sin_texto else "¡Proceso Completado con Éxito!")
         dlg.geometry("540x460")
@@ -1292,8 +1342,10 @@ class MarkdownSanitizerGUI:
         else:
             txt_rep.insert(tk.END, "No se detectaron datos que coincidieran con las reglas activadas.\n")
 
-        dest_text = f"Documentos guardados en:\n{out_dir}" if out_mode == "new_folder" else "Archivos sobrescritos in situ (con copias .bak de respaldo)."
+        dest_text = f"Documentos guardados en:\n{out_dir}" if out_mode == "new_folder" else "Archivos guardados en su carpeta original."
         txt_rep.insert(tk.END, f"\nDestino:\n{dest_text}\n")
+        if acta_report_paths:
+            txt_rep.insert(tk.END, "\nInformes de actas y copias .anon.md\n" + "\n".join(acta_report_paths) + "\n")
 
         if report_path and os.path.exists(report_path):
             txt_rep.insert(tk.END, f"\n📜 Certificado de Auditoría SHA-256:\n{report_path}\n")
@@ -1383,11 +1435,6 @@ class MarkdownSanitizerGUI:
             if isinstance(data.get("geo_zones"), list):
                 self.geo_zones = [str(z) for z in data["geo_zones"]]
                 self._refresh_geo_button()
-            if "rules" in data and isinstance(data["rules"], dict):
-                for r_id, val in data["rules"].items():
-                    if r_id in self.rule_vars:
-                        self.rule_vars[r_id].set(bool(val))
-
             self._on_dest_mode_change()
             self._update_status_stats()
         except Exception:
@@ -1405,7 +1452,6 @@ class MarkdownSanitizerGUI:
                 "generate_audit": self.generate_audit_var.get(),
                 "custom_words": self.txt_custom_words.get(),
                 "geo_zones": self.geo_zones,
-                "rules": {r_id: var.get() for r_id, var in self.rule_vars.items()}
             }
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)

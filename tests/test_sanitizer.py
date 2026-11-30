@@ -1,16 +1,35 @@
 import os
+import re
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from sanitizer import MarkdownSanitizer
+
+
+def _ner_stub(mentions):
+    def recognize(text):
+        entities = []
+        offset = 0
+        for name, label in mentions:
+            start = text.index(name, offset)
+            offset = start + len(name)
+            entity = MagicMock(text=name, label_=label, start_char=start, end_char=offset)
+            entity.__iter__.return_value = iter([SimpleNamespace(pos_="PROPN")])
+            entities.append(entity)
+        return SimpleNamespace(ents=entities)
+
+    return Mock(max_length=0, side_effect=recognize)
 
 
 class TestMarkdownSanitizer(unittest.TestCase):
     def setUp(self):
         self.sanitizer = MarkdownSanitizer(mode="replace")
 
-    def test_frontmatter_is_protected(self):
+    def test_frontmatter_is_protected_when_disabled(self):
+        self.sanitizer.set_rule_enabled("yaml_frontmatter", False)
         # Frontmatter contains dates, hashes, and generator info that should NOT be modified
         text = (
             '---\n'
@@ -134,9 +153,196 @@ class TestMarkdownSanitizer(unittest.TestCase):
             self.assertNotIn(fuga, res.cleaned_text)
         self.assertIn("Atestado nº: 24879/26", res.cleaned_text)  # referencia del caso: se conserva
 
+    def test_seudonimos_comparten_etiqueta_entre_formatos(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        text = ("Instructor: 631578, C.P. 631.578, Secretario: 824631. "
+                "Actuación en CÁCERES y Cáceres. Traslado a CASTILLA-LA MANCHA y Castilla La Mancha.")
+        res = san.sanitize(text)
+        for first, second in (("631578", "631.578"), ("CÁCERES", "Cáceres"),
+                              ("CASTILLA-LA MANCHA", "Castilla La Mancha")):
+            tag = res.pseudonym_map[first]
+            self.assertEqual(tag, res.pseudonym_map[second])
+            self.assertEqual(res.cleaned_text.count(tag), 2)
+        self.assertNotEqual(res.pseudonym_map["631578"], res.pseudonym_map["824631"])
+        self.assertEqual(res.total_changes, 7)
+        self.assertEqual(len(res.changes_log), 7)
+        repeated = san.sanitize("Instructor: 631.578")
+        self.assertEqual(repeated.pseudonym_map["631.578"], res.pseudonym_map["631578"])
+        san.reset_pseudonyms()
+        fresh = san.sanitize("Instructor: 824631")
+        self.assertEqual(fresh.pseudonym_map, {"824631": "[REFERENCIA_1]"})
+
+    def test_comparecencia_sin_modelo_ner(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        san.set_rule_enabled("names_ner", False)
+        san.set_rule_enabled("names_caps", False)
+        text = ("NÚMERO DE SOPORTE:\nT12345678, acredita ser Alba Del Río , país de nacionalidad. "
+                "Referencia interna QT12345678Q")
+        res = san.sanitize(text)
+        self.assertEqual(res.cleaned_text,
+                         "NÚMERO DE SOPORTE:\n[DNI_1], acredita ser [PERSONA_1] , país de nacionalidad. "
+                         "Referencia interna QT12345678Q")
+        self.assertEqual(res.total_changes, 2)
+
     def test_organismo_en_mayusculas_no_es_persona(self):
         res = self.sanitizer.sanitize("se remite al ARCHIVO DE LAS DEPENDENCIAS, conforme a lo previsto")
         self.assertIn("ARCHIVO DE LAS DEPENDENCIAS", res.cleaned_text)
+
+    # --- Noticias: nombres en texto corrido (theobjetive.pdf) ---
+    def test_nombres_en_texto_corrido(self):
+        text = ("Luis Alvise Pérez en su último mitin en Móstoles. Según Lidia Ramirez, "
+                "Alvise dona 50.000 euros a la asociación de Jordi Sabaté. Antonio Rodríguez es jefe de Redacción.")
+        res = self.sanitizer.sanitize(text)
+        for fuga in ("Alvise", "Pérez", "Lidia Ramirez", "Jordi Sabaté", "Antonio Rodríguez"):
+            self.assertNotIn(fuga, res.cleaned_text)
+        self.assertIn("Móstoles", res.cleaned_text)  # lugar: no es persona
+
+    def test_marcas_y_sociedades_no_son_personas(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        res = san.sanitize("Patrocinado por Resistencia Popular SL. Conduce el Nissan ARIYA o el Nuevo Nissan LEAF.")
+        self.assertEqual(res.pseudonym_map, {})
+        self.assertIn("Nissan ARIYA", res.cleaned_text)
+        # Misma marca escrita como nombre en otra frase: el NER la toma por persona, el veto la salva
+        res = san.sanitize("El Nissan ARIYA es eléctrico. Lo dijo Nissan Ariya en su web, según Lidia Ramirez.")
+        self.assertIn("Nissan Ariya", res.cleaned_text)
+        self.assertNotIn("Lidia Ramirez", res.cleaned_text)
+
+    def test_alias_y_variante_ocr_comparten_seudonimo_sin_ocultar_marcas(self):
+        names = ("Luján", "Marina Luján Cruz", "MMarina‘Luján’ Cruz", "Sol Azul", "Amazon",
+                 "Jorge Vara", "Quino", "Clara Martín", "Clara Bueno", "Clara Martín SL")
+        text = ("Luján declaró. Marina Luján Cruz confirmó los hechos. MMarina‘Luján’ Cruz interviene. "
+                "La marca Sol Azul vende el libro por Amazon. Jorge Vara, también conocido como Quino, habló. "
+                "Clara Martín y Clara Bueno asistieron. La empresa Clara Martín SL fabrica el producto.")
+        nlp = _ner_stub([(name, "PER") for name in names])
+        san = MarkdownSanitizer(mode="pseudonym")
+        with patch("sanitizer.cargar_ner", return_value=nlp):
+            res = san.sanitize(text)
+
+        mapping = res.pseudonym_map
+        self.assertEqual(mapping["Luján"], mapping["Marina Luján Cruz"])
+        self.assertEqual(mapping["MMarina‘Luján’ Cruz"], mapping["Marina Luján Cruz"])
+        self.assertEqual(mapping["Jorge Vara"], mapping["Quino"])
+        self.assertNotEqual(mapping["Clara Martín"], mapping["Clara Bueno"])
+        self.assertIn("Sol Azul vende el libro por Amazon", res.cleaned_text)
+        self.assertIn("La empresa Clara Martín SL fabrica el producto", res.cleaned_text)
+        self.assertEqual(res.total_changes, 7)
+        self.assertEqual(len(res.changes_log), 7)
+
+    def test_firma_variantes_y_cargos_en_articulo(self):
+        text = ("### DIARIO · CULTURA · 27/11/2026 · ANA CORTÉS (Cádiz)\n\n"
+                "# Interior presenta el informe\n\n"
+                "Abdellatif Bellouchi lo confirmó. Según Abdellatif Bellouchi, pasó ayer. "
+                "Bellouchi llamó a los asistentes. Abtellatiff Bellouchi lo contó. "
+                "Bellochi lo repitió a los vecinos, a quienes Bellochi saludó en Bellochi. "
+                "El responsable de Información lo confirmó.\n\n"
+                "### UNA VILLA DE LUJO DE 15.000 EUROS POR SEMANA")
+        mentions = [("CORTÉS", "ORG"), ("Interior", "PER"), ("Abdellatif Bellouchi", "PER"),
+                    ("Abdellatif Bellouchi", "PER"), ("Bellouchi", "PER"), ("Abtellatiff Bellouchi", "PER"),
+                    ("Bellochi", "LOC"), ("Bellochi", "LOC"), ("Bellochi", "LOC"), ("Información", "PER")]
+        san = MarkdownSanitizer(mode="pseudonym")
+        with patch("sanitizer.cargar_ner", return_value=_ner_stub(mentions)):
+            res = san.sanitize(text)
+
+        tag = res.pseudonym_map["Abdellatif Bellouchi"]
+        for variant in ("Bellouchi", "Abtellatiff Bellouchi", "Bellochi"):
+            self.assertEqual(res.pseudonym_map[variant], tag)
+        self.assertEqual(res.cleaned_text.count(tag), 6)
+        self.assertIn("saludó en Bellochi", res.cleaned_text)
+        self.assertNotIn("ANA CORTÉS", res.cleaned_text)
+        self.assertIn("# Interior presenta el informe", res.cleaned_text)
+        self.assertIn("responsable de Información", res.cleaned_text)
+        self.assertIn("### UNA VILLA DE LUJO DE 15.000 EUROS POR SEMANA", res.cleaned_text)
+
+    def test_referencias_de_recibo_y_tarjeta_truncada(self):
+        text = "Payment number A1X23K90 Receipt number 123456-abcd Mastercard4217. Total: $21.20."
+        sanitized = MarkdownSanitizer(mode="pseudonym").sanitize(text)
+        self.assertRegex(sanitized.cleaned_text, r"Payment number \[REFERENCIA_\d+\] Receipt number \[REFERENCIA_\d+\]")
+        self.assertIn("Mastercard[TARJETA_1]. Total: $21.20.", sanitized.cleaned_text)
+
+    def test_rotulos_e_identificadores_de_captura(self):
+        text = (r"# TIRANDO DEL HILO OSINT | Bot API | Get ID | Polling | C:\Users\demo\Downloads" "\n"
+                "# España OSINTOMATI\n> TIRANDO DEL HILO\n# SEE YOU NEXT YEAR\n"
+                "Chat: Demostración (-1234567890) / Bot objetivo: 123456789:PruebaAbc...\n"
+                "[Perfil](https://www.linkedin.com/in/perfil-demo)\n"
+                "![Captura](caso_assets/imagen.png) <img src='https://example.org/caso.png'> "
+                "![Referencia][img]\n[img]: https://example.org/imagen.png")
+        nlp = _ner_stub([(v, "PER") for v in ("TIRANDO DEL HILO OSINT", "Bot API", "Get ID", "Polling",
+                                             "España OSINTOMATI", "TIRANDO DEL HILO", "SEE YOU NEXT YEAR")])
+        with patch("sanitizer.cargar_ner", return_value=nlp):
+            result = MarkdownSanitizer(mode="pseudonym").sanitize(text)
+        for term in ("TIRANDO DEL HILO OSINT", "Bot API", "Get ID", "Polling", "Captura", "Referencia",
+                     "España OSINTOMATI", "> TIRANDO DEL HILO", "SEE YOU NEXT YEAR"):
+            self.assertIn(term, result.cleaned_text)
+        for term in ("PERSONA_", "-1234567890", "PruebaAbc", "perfil-demo", "caso_assets", "example.org", "\\demo\\"):
+            self.assertNotIn(term, result.cleaned_text)
+
+    def test_nombre_en_rutas_y_marca_en_texto(self):
+        text = ("El príncipe heredero [***Moulay*** Hassan,](https://ejemplo.org/wiki/Moulay_Hassan) habló. "
+                "![Retrato](Moulay_Hassan_assets/img_p1.jpg) Monzo y Digital Services CMS.")
+        model = _ner_stub([("Hassan", "PER"), ("Monzo", "PER"), ("Digital Services CMS", "PER")])
+        with patch("sanitizer.cargar_ner", return_value=model):
+            result = MarkdownSanitizer(mode="pseudonym").sanitize(text)
+        self.assertNotIn("Moulay", result.cleaned_text)
+        self.assertIn("Retrato Monzo y Digital Services CMS", result.cleaned_text)
+        self.assertTrue(result.path_contains_name("Desktop__Moulay_Hassan.md"))
+        self.assertFalse(result.path_contains_name("Digital_Services_CMS.md"))
+
+    def test_nombre_regnal_y_alfabetos_en_texto_y_urls(self):
+        text = ("# Mohamed VI\n\n**Mohamed VI** (en árabe: محمد السادس, en [lenguas bereberes:](https://ejemplo.org/lenguas) "
+                "ⵎⵓⵃⵎⵎⴷ ⵡⵉⵙⵙ ⵚⴹⵉⵚ). [Ficha de Mohammed VI](https://ejemplo.org/mohammed-vi). "
+                "Mohamed habló. Mohamed V fue otro rey. King Mohammed VI figura en otra referencia. "
+                "[Fuente](https://ejemplo.org/20181212211) y (https://ejemplo.org/ 20040001724-2004-12-06/123456789). "
+                "[Crónica](https://ejemplo.org/mohammed-vis-discurso) [Libro](https://ejemplo.org/?dq=Muhammad+VI).")
+        san = MarkdownSanitizer(mode="pseudonym")
+        with patch("sanitizer.cargar_ner", return_value=_ner_stub([("King Mohammed", "PER")])):
+            res = san.sanitize(text)
+
+        tag = res.pseudonym_map["Mohamed VI"]
+        for spelling in ("Mohamed", "Mohammed VI", "محمد السادس", "ⵎⵓⵃⵎⵎⴷ ⵡⵉⵙⵙ ⵚⴹⵉⵚ"):
+            self.assertEqual(res.pseudonym_map[spelling], tag)
+            self.assertNotIn(spelling, res.cleaned_text)
+        self.assertNotEqual(res.pseudonym_map["Mohamed V"], tag)
+        self.assertIn(f"Ficha de {tag}.", res.cleaned_text)
+        self.assertIn(f"King {tag} figura", res.cleaned_text)
+        self.assertNotIn("mohammed-vi", res.cleaned_text)
+        self.assertNotIn("Muhammad+VI", res.cleaned_text)
+        self.assertIn("[Fuente](https://ejemplo.org/20181212211)", res.cleaned_text)
+        self.assertIn("(https://ejemplo.org/ 20040001724-2004-12-06/123456789)", res.cleaned_text)
+        self.assertFalse(any(c.rule_id in {"ssn_es", "dni_nie_cif"} for c in res.changes_log))
+
+    def test_nombres_en_anclas_y_rotulos_no_personales(self):
+        text = ("[George Bush](https://ejemplo.org/George_W._Bush) publicó un texto. "
+                "Religión, Residencia, Consorte. Distinguida Orden.")
+        mentions = [(name, "PER") for name in ("George Bush", "Religión", "Residencia", "Consorte", "Distinguida Orden")]
+        san = MarkdownSanitizer(mode="pseudonym")
+        with patch("sanitizer.cargar_ner", return_value=_ner_stub(mentions)):
+            res = san.sanitize(text)
+        self.assertEqual(res.cleaned_text, "[PERSONA_1] publicó un texto. Religión, Residencia, Consorte. Distinguida Orden.")
+        self.assertEqual(res.total_changes, 2)
+
+    def test_nombre_en_una_negrita_parcial(self):
+        text = "***Lalla*** Khadiya habló con Lalla Khadija."
+        mentions = [("Lalla    Khadiya", "PER"), ("Lalla Khadija", "PER")]
+        san = MarkdownSanitizer(mode="pseudonym")
+        with patch("sanitizer.cargar_ner", return_value=_ner_stub(mentions)):
+            res = san.sanitize(text)
+        self.assertEqual(res.cleaned_text, "[PERSONA_1] habló con [PERSONA_1].")
+
+    def test_nombre_en_ancla_antes_de_preposicion_y_autor_en_bibliografia(self):
+        text = ("[Félix Houphouët-Boigny](https://ejemplo.org/Félix_Houphouët-Boigny) de Costa de Marfil.\n"
+                "12. López, Mario (7 de junio de 2022). Texto de referencia.")
+        mention = "Félix Houphouët-Boigny"
+        san = MarkdownSanitizer(mode="pseudonym")
+
+        def model(view):
+            match = re.search(r"Félix Houphouët-Boigny[ \t]+de", view)
+            return _ner_stub([(match[0], "PER")])(view)
+
+        with patch("sanitizer.cargar_ner", return_value=Mock(max_length=0, side_effect=model)):
+            res = san.sanitize(text)
+        self.assertEqual(res.pseudonym_map[mention], "[PERSONA_1]")
+        self.assertEqual(res.pseudonym_map["López, Mario"], "[PERSONA_2]")
+        self.assertTrue(res.cleaned_text.startswith("[PERSONA_1] de Costa de Marfil."))
 
     def test_geo_zones(self):
         self.sanitizer.set_rule_enabled("geo_zones", True)
@@ -163,7 +369,15 @@ class TestMarkdownSanitizer(unittest.TestCase):
         self.assertIn("Andalucía", res.cleaned_text)
         self.assertIn("Cacereños", res.cleaned_text)
 
-    def test_geo_zones_off_by_default(self):
+    def test_all_rules_enabled_by_default(self):
+        self.assertTrue(all(rule.enabled for rule in self.sanitizer.rules.values()))
+        res = self.sanitizer.sanitize("---\ntitle: Título\n---\n<!-- nota -->\nVive en Andalucía.")
+        self.assertNotIn("title:", res.cleaned_text)
+        self.assertNotIn("<!--", res.cleaned_text)
+        self.assertNotIn("Andalucía", res.cleaned_text)
+
+    def test_geo_zones_off_when_disabled(self):
+        self.sanitizer.set_rule_enabled("geo_zones", False)
         res = self.sanitizer.sanitize("Vive en Andalucía.")
         self.assertIn("Andalucía", res.cleaned_text)
 

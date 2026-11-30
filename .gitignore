@@ -5,6 +5,11 @@
 *.bak
 certificado_auditoria_*.md
 correspondencias_seudonimos_*.json
+mapping.json
+informe.md
+*.anon.md
+entidades_semilla.json
+entidades_semilla.txt
 
 # PyInstaller y compilaciones (deploy/ = ejecutables generados)
 deploy/

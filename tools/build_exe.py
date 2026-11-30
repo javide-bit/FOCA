@@ -4,6 +4,7 @@ Incluye Python, Tk, dependencias (pypdf, python-docx, windnd, sv-ttk) y logos. N
 nada instalado ni conexión a internet en el equipo destino.
 """
 
+import argparse
 import os
 import re
 import subprocess
@@ -18,9 +19,9 @@ def app_version() -> str:
         return re.search(r'^APP_VERSION = "([^"]+)"', f.read(), re.M).group(1)
 
 
-def build():
+def build(output_dir=None):
     version = app_version()
-    dist = os.path.join(ROOT, "deploy", f"v{version}")
+    dist = os.path.abspath(output_dir) if output_dir else os.path.join(ROOT, "deploy", f"v{version}")
     work = os.path.join(ROOT, "tools", ".build")  # temporales de PyInstaller (fuera de git)
 
     cmd = [
@@ -31,12 +32,21 @@ def build():
         "--name=FOCA",
         f"--icon={os.path.join(SRC, 'assets', 'foca-logo.ico')}",
         f"--add-data={os.path.join(SRC, 'assets')};assets",
+        f"--add-data={os.path.join(SRC, 'config')};config",
         "--hidden-import=pypdf",
         "--hidden-import=docx",
         "--hidden-import=windnd",
         "--hidden-import=sv_ttk",
         "--collect-data=sv_ttk",
         "--collect-data=docx",  # plantillas XML que python-docx necesita en tiempo de ejecución
+        # NER local (regla names_ner): spaCy carga componentes por registro, no por import directo
+        "--collect-all=spacy",
+        "--collect-all=thinc",
+        "--collect-all=es_core_news_md",
+        "--exclude-module=torch",
+        "--exclude-module=tensorflow",
+        "--exclude-module=onnxruntime",
+        "--exclude-module=pymupdf.layout",
         f"--paths={SRC}",
         f"--distpath={dist}",
         f"--workpath={work}",
@@ -54,4 +64,6 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description="Compilar el ejecutable portable de FOCA.")
+    parser.add_argument("--output-dir", help="Carpeta donde se generará FOCA.exe")
+    build(parser.parse_args().output_dir)

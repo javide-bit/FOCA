@@ -1,0 +1,78 @@
+{
+  "titles": [
+    "Acta de declaración", "Acta de declaración testifical", "Acta de declaración de testigo",
+    "Acta de declaración del testigo", "Acta de declaración de la testigo", "Diligencia de declaración",
+    "Acta de comparecencia", "Acta de denuncia", "Acta de información de derechos",
+    "Ministerio del Interior", "Dirección General de la Policía", "Jefatura Superior de Policía",
+    "Cuerpo Nacional de Policía", "Policía Nacional", "Grupo de Policía Judicial"
+  ],
+  "person_stop_tokens": [
+    "MANIFIESTA", "MANIFIESTAN", "PREGUNTADO", "PREGUNTADA", "PREGUNTADOS", "PREGUNTADAS",
+    "DECLARA", "DECLARAN", "INDICA", "INDICAN", "AÑADE", "AÑADEN", "ACLARA", "ACLARAN",
+    "RATIFICA", "RATIFICAN", "CERTIFICO", "CONSTE", "ACTA", "DECLARACIÓN", "DILIGENCIA",
+    "Instructor", "Instructora", "Secretario", "Secretaria", "Atestado", "Dependencia", "MINISTERIO",
+    "INTERIOR", "JEFATURA", "SUPERIOR", "POLICÍA", "Comisaría", "Distrito", "circunstancias",
+    "testigo", "declarante", "compareciente", "denunciante", "denunciado", "denunciada",
+    "nacido", "nacida", "hijo", "hija", "vecino", "vecina", "domiciliado", "domiciliada", "portador", "portadora",
+    "DNI", "NIE", "Me", "Te", "Se", "Nos", "Os", "Le", "Les", "Lo", "Ella", "Ellas", "Ellos", "Usted", "Ustedes",
+    "No", "Otro", "Otra", "Al", "Que", "Asimismo", "Además", "Respecto", "siguiente", "Raíz"
+  ],
+  "person_stop_phrases": [
+    "hacer constar", "circunstancias personales", "sabe leer y escribir", "en prueba de conformidad",
+    "no tiene nada más que decir", "grupo de policía judicial", "no obstante", "otro día",
+    "al día siguiente", "respecto a", "a raíz de", "de nacionalidad", "con DNI", "con NIE", "con domicilio"
+  ],
+  "person_stop_verbs": [
+    "ACREDITA", "ACUDIÓ", "ASEGURA", "CONFIRMA", "COMPARECE", "CONOCE", "CERTIFICA", "CONSTA",
+    "DICE", "DICHO", "DIJO", "ENCUENTRA", "ENTIENDE", "ES", "ESTÁ", "ESTABA", "ESTOY",
+    "EXPLICA", "FIRMA", "FUE", "HA", "HABÍA", "HACE", "HACIENDO", "HACIÉNDOSE", "HAN",
+    "HECHO", "INFORMA", "MIRA", "MIRAN", "MIRÓ", "NIEGA", "OBSERVA", "OYE", "PARECE", "PIDE", "PODÍA", "PUEDE",
+    "QUIERE", "QUISO", "RECUERDA", "REFIERE", "RELATA", "RESPONDE", "RESULTA", "SABE",
+    "SEÑALA", "SIENDO", "SON", "TIENE", "TIENEN", "TUVO", "VE", "VIO", "VIVE"
+  ],
+  "given_names": [
+    "Abel", "Adrián", "Agustín", "Alba", "Alberto", "Alejandro", "Álex", "Alfonso", "Alicia",
+    "Álvaro", "Amalia", "Ana", "Andrés", "Ángel", "Ángela", "Antonio", "Ariadna", "Arturo",
+    "Bea", "Beatriz", "Benjamín", "Blanca", "Bárbara", "Carlos", "Carmen", "Carolina",
+    "Catalina", "Celia", "César", "Charo", "Clara", "Concepción", "Concha", "Consuelo", "Cris",
+    "Cristina", "Daniel", "Daniela", "David", "Diego", "Dolores", "Eduardo", "Elena", "Elisa",
+    "Elsa", "Emilia", "Enrique", "Esteban", "Esther", "Eva", "Fátima", "Federico", "Felipe",
+    "Fernando", "Fran", "Francisco", "Gabriel", "Gloria", "Gonzalo", "Guadalupe", "Héctor", "Hugo",
+    "Ignacio", "Inés", "Irene", "Isabel", "Iván", "Jaime", "Javier", "Jesús", "Joaquín", "Jorge",
+    "José", "Josefa", "Juan", "Juana", "Julia", "Julio", "Laura", "Leticia", "Lola", "Lorena",
+    "Lucía", "Luis", "Luisa", "Lupe", "Manolo", "Manuel", "Marcos", "Margarita", "María", "Mario",
+    "Marta", "Martín", "Mateo", "Mercedes", "Merche", "Miguel", "Miriam", "Mónica", "Nacho",
+    "Natalia", "Nerea", "Nicolás", "Noelia", "Nuria", "Óscar", "Pablo", "Paco", "Patricia",
+    "Paula", "Pedro", "Pepe", "Pilar", "Raúl", "Ramón", "Rebeca", "Ricardo", "Rocío", "Rodrigo",
+    "Rosa", "Rosario", "Rubén", "Samuel", "Sandra", "Sara", "Sergio", "Silvia", "Sofía", "Susana",
+    "Teresa", "Tomás", "Toni", "Valeria", "Verónica", "Vicente", "Víctor", "Victoria", "Yolanda"
+  ],
+  "lexicon_fallback": [
+    "acredita", "acredito", "acudió", "acuerdo", "agente", "ahora", "alguna", "alguno", "allí",
+    "antes", "apellido", "apellidos", "artículo", "asunto", "aula", "aulas", "ayer", "barrio", "basta",
+    "bien", "buenas", "buenos", "calle", "carné", "casa", "casada", "casado", "caso", "castellano",
+    "centro", "cierto", "ciudad", "clínica", "código", "colegio", "compañera", "compañero",
+    "comparece", "comunidad", "conformidad", "conocida", "conocido", "correctamente", "cosa",
+    "cosas", "cuenta", "decir", "declaración", "declaraciones", "declarante", "delito", "denuncia",
+    "deponer", "derecho", "derechos", "después", "detalles", "dicho", "dice", "dijo", "diligencia",
+    "docente", "documento", "domicilio", "duda", "ella", "ellos", "empleo", "entre", "entiende", "equipo",
+    "escalera", "escrito", "espacio", "esposa", "estado", "establecimiento", "estos", "examen",
+    "experiencia", "fecha", "firma", "firme", "formación", "frente", "forma", "fueron", "general",
+    "gente", "grupo", "habla", "habló", "había", "hace", "hacia", "haciendo", "haciéndose", "hecho",
+    "hechos", "hermana", "hermano", "hijos", "historia", "hospital", "identidad", "incidente",
+    "informa", "información", "informe", "instituto", "interior", "jefatura", "judicial", "junto",
+    "largo", "leer", "lengua", "letra", "libertad", "lugar", "lunes", "madre", "manifestación", "marido",
+    "margen", "martes", "mayo", "medio", "mención", "miembro", "miércoles", "mismo", "motivo", "mujer",
+    "municipio", "médico", "nacida", "nacido", "nacimiento", "nacional", "nada", "nadie", "nombre",
+    "noche", "norma", "nueva", "nuevo", "número", "números", "obra", "oficio", "orden", "otra",
+    "otro", "óvulo", "óvulos", "padre", "palabra", "papel", "parece", "pareja", "parte", "pasado",
+    "persona", "personal", "personales", "personas", "piso", "planta", "plazo", "policía", "portal",
+    "postal", "pregunta", "previamente", "primero", "procedimiento", "profesión", "profesional", "prueba",
+    "pueblo", "puede", "puerta", "puesto", "queda", "quiere", "real", "reconoce", "recuerda", "relación",
+    "remite", "reside", "respondió", "resto", "reunión", "saber", "salió", "salud", "secretario",
+    "segundo", "seguridad", "semana", "sentido", "servicio", "sido", "siempre", "siguiente", "sobre",
+    "sola", "solo", "suceso", "superior", "tarde", "tema", "testigo", "testimonio", "texto", "tiempo",
+    "tiene", "toda", "todo", "tomó", "trabajo", "tratamiento", "trámite", "unidad", "varios", "verbal",
+    "verdad", "viaje", "violencia", "visita", "vive", "vivienda", "zona"
+  ]
+}

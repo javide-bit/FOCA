@@ -53,6 +53,8 @@ Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él
 
 ## 📋 Reglas de Detección Disponibles
 
+Al abrir FOCA, todas las reglas aparecen marcadas. Puedes cambiar la selección antes de procesar los documentos.
+
 | Regla | Descripción | Ejemplo Detectado |
 |---|---|---|
 | **Identificadores (DNI/NIE/CIF)** | Documentos de identidad españoles | `12345678Z`, `12345678-Z`, `X-1234567-T`, `B12345678` |
@@ -64,7 +66,7 @@ Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él
 | **Domicilios y Direcciones** | Tras 'con domicilio en' (aunque siga en la línea siguiente) y vías citadas en el relato con número y piso | `con domicilio en CALLE ALTA 5 P01, GRANADA`, `Calle De Fraga, Número 5, Piso P01 A` |
 | **Fechas/Lugares de Nacimiento** | Datos de natalidad en atestados y formularios | `nacido en MADRID el 01/01/1980` |
 | **Números de Agente y Pólizas** | Número tras `C.P.`, `TIP`, `carné profesional`, `Instructor:`, `Secretario:` o `póliza` (conserva la etiqueta y el nº de atestado) | `C.P. 132.048`, `póliza de seguro 4970038` |
-| **Zonas Geográficas** | CCAA, ciudades autónomas y provincias (lista editable con "✏️ Editar zonas"; ignora tildes y mayúsculas). Desactivada en el perfil Recomendado | `Andalucía`, `CACERES`, `Castilla-La Mancha` |
+| **Zonas Geográficas** | CCAA, ciudades autónomas y provincias (lista editable con "✏️ Editar zonas"; ignora tildes y mayúsculas) | `Andalucía`, `CACERES`, `Castilla-La Mancha` |
 | **Nombres de Personas** | Formato mixto ('Nombre APELLIDOS') o mayúsculas | `Ana Maria LOPEZ RUIZ`, `Carlos SANCHEZ DIAZ` |
 | **Teléfonos** | Móviles y fijos (+34, 6xx, 7xx, 8xx, 9xx) | `+34 612 34 56 78`, `912345678` |
 | **Emails** | Direcciones de correo electrónico | `usuario@empresa.com`, `contacto@organizacion.es` |
@@ -91,8 +93,11 @@ Opcional: `pip install sv-ttk` activa el tema moderno estilo Windows 11. Sin él
 ## 💻 Uso por Línea de Comandos (CLI)
 
 ```bash
-# Anonimizar aplicando el perfil recomendado y generando certificado de auditoría SHA-256:
-python src/main.py ./mis_documentos -o ./documentos_limpios --preset recommended --audit
+# Anonimizar con todas las reglas activas y generar un certificado SHA-256.
+python src/main.py ./mis_documentos -o ./documentos_limpios --audit
+
+# Conservar los metadatos y comentarios de Markdown en esta operación.
+python src/main.py ./notas.md -o ./documentos_limpios --disable yaml_frontmatter html_comments
 
 # Seudonimización consistente exportando tabla de correspondencias en JSON:
 python src/main.py ./atestado.docx -o ./limpios -m pseudonym --export-pseudonyms
@@ -103,6 +108,31 @@ python src/main.py ./informe.pdf -o ./informes_limpios
 # Eliminar completamente los datos en vez de sustituir por etiquetas:
 python src/main.py ./notas.md -m delete
 ```
+
+### Actas de declaración y lotes de un expediente
+
+FOCA reconoce las actas por su cabecera o sus fórmulas policiales. Usa `--actas` si el OCR eliminó esas señales o si el lote incluye documentos relacionados. Carga el expediente completo en el orden de lectura para compartir los identificadores entre nombre completo, variantes y apodos.
+
+```powershell
+python src/main.py acta1.md acta2.md --actas -o C:/expediente/salida `
+  --semilla C:/expediente/privado/entidades_semilla.json `
+  --mapping-dir C:/expediente/privado/lote1
+```
+
+La semilla es opcional. Acepta un TXT con un nombre de persona por línea o un JSON como `{"PERSONA": ["Rosario Vidal"], "ORG": ["Clínica Almendro"]}`. La opción `--registro ruta.json` permite conservar los identificadores de personas y organizaciones entre ejecuciones del mismo expediente. Guarda la semilla y el registro en una carpeta privada.
+
+| Dato | Política en actas | Cómo cambiarla |
+|---|---|---|
+| Organizaciones | Se sustituye el nombre completo | `--orgs conservar` conserva la organización entera |
+| Zonas y municipio del domicilio | Se ocultan las zonas de la lista y los municipios detectados en domicilios | `--disable geo_zones` o desmarca Zonas Geográficas |
+| Número de atestado | Se conserva | `--anonimizar-atestado` |
+| Carnés profesionales | Se oculta el número y se conserva la etiqueta | `--disable ref_numbers` o desmarca Números de Agente y Pólizas |
+
+Las copias de actas terminan en `.anon.md`. El modo habitual usa etiquetas con identificadores de lote. El informe `informe.md` recoge sustituciones, recuperaciones, cambios de tokens tras la limpieza OCR y casos de revisión, con número de documento, línea y desplazamiento. Un homónimo sin evidencia suficiente conserva un identificador propio. Un truncado que también es una palabra común queda señalado para revisión. Si el barrido final encuentra una forma exacta pendiente, la CLI devuelve código 2 y cancela la publicación del lote.
+
+**`mapping.json` permite reidentificar.** Contiene los valores y variantes originales y debe mantenerse separado de las copias destinadas a compartir. FOCA lo guarda en `%LOCALAPPDATA%/FOCA/correspondencias/` o en la ruta privada de `--mapping-dir`. La tabla y el registro se guardan fuera de los repositorios Git y de las carpetas de salida.
+
+Edita la lista de exclusión, los nombres de pila y los títulos válidos en `src/config/ocr.json`, y los apodos en `src/config/hipocoristicos.json`. `FOCA_CONFIG_DIR` permite usar otra carpeta de configuración. Para el filtro léxico, FOCA busca un diccionario Hunspell español instalado localmente, incluido el de LibreOffice. También puedes indicar `FOCA_SPANISH_DICTIONARY`; en equipos sin diccionario general se usa el vocabulario de respaldo de la configuración.
 
 ---
 

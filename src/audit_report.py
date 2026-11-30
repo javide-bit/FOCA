@@ -50,14 +50,15 @@ class AuditReporter:
         self.entries: List[FileAuditEntry] = []
 
     def add_entry(self, original_path: str, output_path: str, sha256_original: str,
-                  res_matches: Dict[str, int], total_changes: int, status: str = "OK"):
+                  res_matches: Dict[str, int], total_changes: int, status: str = "OK",
+                  *, document_label: Optional[str] = None):
         """sha256_original: hash del fichero original calculado ANTES de guardar
         (en modo sobrescribir el original ya no existe cuando se llama aquí)."""
         sha_orig = sha256_original
         sha_clean = calculate_sha256(output_path) if output_path else "-"
         self.entries.append(FileAuditEntry(
-            original_path=original_path,
-            output_path=output_path,
+            original_path=document_label or original_path,
+            output_path=f"{document_label}.anon.md" if document_label and output_path else output_path,
             sha256_original=sha_orig,
             sha256_cleaned=sha_clean,
             total_redactions=total_changes,
@@ -76,8 +77,8 @@ class AuditReporter:
         lines = [
             f"# 🛡️ Certificado de Auditoría y Anonimización - FOCA v{APP_VERSION}",
             "",
-            "> **Garantía de Privacidad**: Procesamiento ejecutado 100% en local y sin conexión a internet.",
-            "> Conforme a los principios de minimización de datos y privacidad desde el diseño (RGPD Art. 5, 25 y 32).",
+            "> FOCA procesa el documento en local. Este informe registra los cambios de las reglas activas y las huellas SHA-256 de los archivos.",
+            "> La cobertura de los datos sensibles requiere revisar el resultado.",
             "",
             "---",
             "",
@@ -85,10 +86,10 @@ class AuditReporter:
             f"- **Fecha y Hora de Ejecución**: `{self.start_timestamp}`",
             f"- **Modo de Procesamiento**: `{self.mode}`" + (f" (Máscara: `{self.mask}`)" if self.mask else ""),
             f"- **Archivos Procesados**: `{total_files}`",
-            f"- **Total de Datos Sensibles Anonimizados**: `{total_redactions}`",
+            f"- **Cambios registrados**: `{total_redactions}`",
             "",
-            "### 📊 Desglose Global de Entidades Anonimizadas",
-            "| Categoría de Dato Sensible | Ocurrencias Eliminadas / Redactadas |",
+            "### 📊 Desglose de cambios por regla",
+            "| Regla | Ocurrencias procesadas |",
             "|---|---|",
         ]
 
@@ -96,7 +97,7 @@ class AuditReporter:
             for cat, cnt in sorted(global_breakdown.items(), key=lambda x: x[1], reverse=True):
                 lines.append(f"| **{cat}** | `{cnt}` |")
         else:
-            lines.append("| *Sin datos detectados* | `0` |")
+            lines.append("| *Sin cambios registrados* | `0` |")
 
         lines.extend([
             "",
