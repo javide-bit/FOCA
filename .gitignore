@@ -13,6 +13,7 @@ entidades_semilla.txt
 
 # PyInstaller y compilaciones (deploy/ = ejecutables generados)
 deploy/
+_archivo/
 tools/.build/
 build/
 dist/
