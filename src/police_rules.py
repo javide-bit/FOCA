@@ -41,7 +41,7 @@ _PHONE = re.compile(
 _PHONE_LABEL = re.compile(r"(?i)\b(?:tel[eé]fonos?|tlf[s.]?|m[oó]vil(?:es)?|tfno[s.]?)[ \t:*=-]*$")
 _CARNE = re.compile(
     rf"(?i:\b(?:carn[eé](?:[ \t]+profesional)?|Instructor|Secretario|Agente|"
-    rf"T\.?[ \t]*I\.?[ \t]*P\.?|C\.[ \t]*P\.){_FIELD_SEPARATOR})"
+    rf"T\.?[ \t]*I\.?[ \t]*P\.?|C\.[ \t]*P(?:\.|\b)){_FIELD_SEPARATOR})"
     rf"(?P<value>{_DIGIT}(?:{_SEP}{_DIGIT}){{4,5}})(?!\w)"
 )
 _ATESTADO = re.compile(
@@ -57,6 +57,8 @@ _NAME_BRIDGE = re.compile(r"(?i)(?:[ \t]+(?:de|del|la|las|los|el|y)\b)+")
 _LEADING_BRIDGE = re.compile(r"(?i)(?:(?:de|del|la|las|los|el)[ \t]+)+")
 _ORG_PREPOSITION = re.compile(r"(?i)(?:de|del)[ \t]+")
 _SPACE = re.compile(r"[ \t]+")
+_WRAP_RE = re.compile(r"[ \t]*(?:\r?\n[ \t]*|[ \t]+)")
+_WRAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*)"
 _ORG_END_WORDS = frozenset({
     "a", "al", "anade", "ante", "bajo", "como", "con", "conste", "contra", "declara", "del", "desde", "dijo",
     "el", "ella", "ellos", "en", "es", "esta", "estaba", "fue", "ha", "hace", "hacia", "hasta", "indica", "la",
@@ -71,17 +73,21 @@ _STREET = re.compile(
     r"(?i)(?<!\w)(?:calle\b|c/|avda\.|avenida\b|plaza\b|pza\.|paseo\b|camino\b|carretera\b|ctra\.|"
     r"ronda\b|traves[ií]a\b|glorieta\b|urbanizaci[oó]n\b|barrio\b|pol[ií]gono\b)"
 )
-_ADDRESS_GAP = r"(?:[ \t]*,[ \t]*|[ \t]+)"
+_ADDRESS_GAP = rf"(?:[ \t]*,{_WRAP}|{_WRAP})"
 _STREET_NUMBER = re.compile(
-    rf"(?i){_ADDRESS_GAP}(?:{_NUMBER_MARK}[ \t]*)?(?:s/[ \t]*n|\d{{1,5}}(?:[ \t]*(?:bis|ter)|[A-Z])?)(?!\w)"
+    rf"(?i){_ADDRESS_GAP}(?:{_NUMBER_MARK}{_WRAP})?(?:s/[ \t]*n|\d{{1,5}}(?:[ \t]*(?:bis|ter)|[A-Z])?)(?!\w)"
 )
-_UNIT = r"(?:\d{1,5}(?:\.?[º°ª])?(?:[ \t]*[A-Z](?!\w))?|[A-Z](?!\w))"
+_UNIT = r"(?:(?:[Pp]\d{1,3}|\d{1,5}(?:\.?[º°ª])?)(?:[ \t]*[A-Z](?!\w))?|[A-Z](?!\w))"
 _STREET_UNIT = re.compile(
     rf"(?i)(?:{_ADDRESS_GAP}(?:portal|escalera|piso|planta|puerta|bloque|c[oó]digo[ \t]+postal|"
-    rf"pta\.?|esc\.?|c\.[ \t]*p\.)[ \t]+{_UNIT}(?!\w)|"
-    rf"[ \t]*,[ \t]*(?:\d{{1,3}}(?:\.?[º°ª])?(?:[ \t]*[A-Z](?!\w))?|bajo|entresuelo)"
+    rf"pta\.?|esc\.?|c\.[ \t]*p\.?){_WRAP}{_UNIT}(?!\w)|"
+    rf"[ \t]*,{_WRAP}(?:[Pp]\d{{1,3}}(?:[ \t]*[A-Z](?!\w))?|\d{{1,3}}(?:\.?[º°ª])?(?:[ \t]*[A-Z](?!\w))?|bajo|entresuelo)"
     rf"(?=[ \t]*(?:[,.;!?]|\r?$)))"
 )
+_ADDR_NOISE = re.compile(r"(?i)\b(?:n[úu]mero|n[úu]m\.?|n[ \t]*\.?[ \t]*[º°o²2?]\.?|piso|planta)\b")
+_ACCENT_MAP = {
+    "a": "[aáà]", "e": "[eéè]", "i": "[iíï]", "o": "[oóò]", "u": "[uúü]",
+}
 _ADDRESS_END = re.compile(
     r"(?i)\r?\n[ \t]*\r?\n|\r?\n[ \t]*(?:[-–—]{2,}|#{1,6}[ \t])|[|;!?«»“”\"]|"
     r"\.(?=\s|$)|(?:,[ \t\r\n]*)?\b(?:(?:(?:y|con)[ \t]+)?(?:tel[eé]fonos?|m[oó]vil|tlf)\b|"
@@ -111,9 +117,60 @@ def organization_identity(value: str) -> str:
     return _key(name[leading.end():] if leading else name)
 
 
-def _proper_name_end(text: str, start: int, max_words: int, *, stop_at_org: bool = False) -> int:
+def _address_identity(value: str) -> str:
+    norm = _ADDR_NOISE.sub(" ", _key(value))
+    norm = re.sub(r"[,.;:]+", " ", norm)
+    return " ".join(norm.split())
+
+
+def street_base(address: str) -> str | None:
+    """Extrae el nombre de vía ('Calle De Fraga') de una dirección completa."""
+    street = _STREET.match(address.strip())
+    if not street:
+        return None
+    text = address.strip()
+    gap = _WRAP_RE.match(text, street.end())
+    if not gap:
+        return None
+    name_start = gap.end()
+    leading = _LEADING_BRIDGE.match(text, name_start)
+    if leading:
+        name_start = leading.end()
+    name_end = _proper_name_end(text, name_start, 6, allow_wrap=True)
+    if name_end <= name_start:
+        return None
+    return " ".join(text[:name_end].split())
+
+
+def find_known_streets(text: str, street_identities: dict[str, str]) -> Iterator[PoliceSpan]:
+    """Localiza menciones de vías ya detectadas en domicilios (p. ej. 'en Calle De Fraga')."""
+    if not street_identities:
+        return
+    ordered = sorted(street_identities.items(), key=lambda item: (-len(item[0]), item[0]))
+    alts = []
+    lookup = {}
+    for street_key, identity in ordered:
+        words = street_key.split()
+        if len(words) < 2:
+            continue
+        parts = ["".join(_ACCENT_MAP.get(ch, re.escape(ch)) for ch in word) for word in words]
+        alts.append(_WRAP.join(parts))
+        lookup[street_key] = identity
+    if not alts:
+        return
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(alts) + r")(?!\w)", re.IGNORECASE)
+    for match in pattern.finditer(text):
+        found_key = _key(match[0])
+        identity = lookup.get(found_key)
+        if identity is not None:
+            yield PoliceSpan(match.start(), match.end(), "DOMICILIO", "addresses", identity)
+
+
+def _proper_name_end(text: str, start: int, max_words: int, *, stop_at_org: bool = False,
+                     allow_wrap: bool = False) -> int:
     end = start
     index = start
+    gap_re = _WRAP_RE if allow_wrap else _SPACE
     for _ in range(max_words):
         if stop_at_org and start != index and _ORG_TRIGGER.match(text, index):
             break
@@ -126,7 +183,7 @@ def _proper_name_end(text: str, start: int, max_words: int, *, stop_at_org: bool
             index = bridge.end()
         else:
             index = end
-        gap = _SPACE.match(text, index)
+        gap = gap_re.match(text, index)
         if not gap:
             break
         index = gap.end()
@@ -213,27 +270,27 @@ def _find_addresses(text: str, geo_pattern: re.Pattern | None, geo: bool) -> Ite
         concrete = _STREET.match(address) or _ADDRESS_COMPONENT.search(address)
         explicit = _key(trigger["field"]) not in {"vive", "reside"}
         if (concrete or explicit) and not address.startswith("["):
-            yield PoliceSpan(start, start + len(address), "DOMICILIO", "addresses", _key(address))
+            yield PoliceSpan(start, start + len(address), "DOMICILIO", "addresses", _address_identity(address))
 
 
 def _find_numbered_streets(text: str) -> Iterator[PoliceSpan]:
     """Reconoce direcciones en el relato cuando hay una vía y un número."""
     for street in _STREET.finditer(text):
-        gap = _SPACE.match(text, street.end())
+        gap = _WRAP_RE.match(text, street.end())
         if not gap:
             continue
         name_start = gap.end()
         leading = _LEADING_BRIDGE.match(text, name_start)
         if leading:
             name_start = leading.end()
-        name_end = _proper_name_end(text, name_start, 6)
+        name_end = _proper_name_end(text, name_start, 6, allow_wrap=True)
         number = _STREET_NUMBER.match(text, name_end) if name_end > name_start else None
         if not number:
             continue
         end = number.end()
         while unit := _STREET_UNIT.match(text, end):
             end = unit.end()
-        yield PoliceSpan(street.start(), end, "DOMICILIO", "addresses", _key(text[street.start():end]))
+        yield PoliceSpan(street.start(), end, "DOMICILIO", "addresses", _address_identity(text[street.start():end]))
 
 
 def detect_police_spans(text: str, *, orgs: str = "anonimizar", atestado: bool = False,
@@ -246,8 +303,20 @@ def detect_police_spans(text: str, *, orgs: str = "anonimizar", atestado: bool =
 
     candidates = list(_number_spans(text, _ATESTADO, "ATESTADO", "atestado", min_digits=3, replace=atestado))
     if addresses:
-        candidates.extend(_find_addresses(text, geo_pattern, geo))
-        candidates.extend(_find_numbered_streets(text))
+        addr_spans = list(_find_addresses(text, geo_pattern, geo))
+        addr_spans.extend(_find_numbered_streets(text))
+        candidates.extend(addr_spans)
+        street_owners: dict[str, set[str]] = {}
+        for span in addr_spans:
+            if span.category == "DOMICILIO":
+                base = street_base(text[span.start:span.end])
+                if base:
+                    street_owners.setdefault(_key(base), set()).add(span.identity)
+        street_identities = {
+            base_key: next(iter(ids)) if len(ids) == 1 else base_key
+            for base_key, ids in street_owners.items()
+        }
+        candidates.extend(find_known_streets(text, street_identities))
     candidates.extend(_number_spans(text, _CARNE, "CARNE", "carne", min_digits=3, replace=carnes))
     candidates.extend(find_organizations(text, replace=orgs == "anonimizar"))
     if dni:

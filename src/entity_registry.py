@@ -23,6 +23,14 @@ _ORG_TRIGGER = re.compile(
     r"^(?:clinica|grupo|hospital|centro|policlinica|instituto|fundacion|laboratorio)\s+"
 )
 _SURNAME_PARTICLES = {"de", "del", "el", "la", "las", "los", "y"}
+_STOP_SINGLE_ALIASES = frozenset({
+    "a", "al", "ante", "bajo", "como", "con", "contra", "de", "del", "desde", "e", "el", "ella",
+    "ellas", "ellos", "en", "entre", "es", "esa", "ese", "eso", "esta", "este", "esto", "fue",
+    "ha", "hacia", "han", "hasta", "hay", "la", "las", "le", "les", "lo", "los", "mas", "me",
+    "mi", "mis", "muy", "ni", "no", "nos", "o", "os", "otra", "otro", "para", "pero", "por",
+    "que", "se", "segun", "si", "sin", "sobre", "son", "su", "sus", "te", "tras", "tu", "tus",
+    "u", "un", "una", "unas", "uno", "unos", "ya", "yo", "y",
+})
 _PLACEHOLDER = re.compile(r"\[(?:[A-Z_]+_(?:\d+|ELIMINAD[OA])|REDACTADO|DATO_PERSONALIZADO)\]")
 _BEFORE_PERSON = re.compile(r"\b(?:a|de|con)[ \t]+[«“\"']?$", re.IGNORECASE)
 _AFTER_PERSON = re.compile(r"^[»”\"']?[ \t]+le\b", re.IGNORECASE)
@@ -195,7 +203,10 @@ class EntityRegistry:
                 entity._names.add((given, family))
             names = self._given(given)
             if len(names) == 1:
-                aliases.update(_given_forms(spelling, {given, *names, *self._nicknames.get(next(iter(names)), ())}))
+                given_forms = {form for form in {given, *names, *self._nicknames.get(next(iter(names)), ())}
+                               if len(form) >= 2 and form not in _STOP_SINGLE_ALIASES}
+                if given_forms:
+                    aliases.update(_given_forms(spelling, given_forms))
         self._add_aliases(entity, aliases)
         self.note_variant(entity, surface)
         return entity
@@ -204,6 +215,12 @@ class EntityRegistry:
         entity.variants.add(" ".join(surface.split()))
 
     def _add_aliases(self, entity: Entity, aliases: set[str]) -> None:
+        if entity.kind == "PERSONA":
+            aliases = {
+                alias for alias in aliases
+                if any(len(part) >= 2 for part in alias.split())
+                and (" " in alias or alias not in _STOP_SINGLE_ALIASES)
+            }
         for alias in aliases - entity._aliases:
             self._owners[alias].add((entity.kind, entity.key))
         entity._aliases.update(aliases)

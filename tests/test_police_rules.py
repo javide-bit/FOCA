@@ -90,6 +90,19 @@ class TestPoliceRules(unittest.TestCase):
         self.assertEqual(anonymize(text),
                          "D.N.I. [DNI_1] y teléfono [TELEFONO_1]. DNI [DNI_1]. NIE [DNI_2].")
 
+    def test_cp_sin_punto_final_y_domicilio_con_piso_p01_y_calle_suelta(self):
+        text = (
+            "con domicilio en Calle De\nOlmo, Nº 5, P01 A, de Madrid. "
+            "Hechos en Calle De Olmo, Número 5, Piso\nP01 A, de Madrid. "
+            "Denuncia lo ocurrido en Calle De Olmo, entre las 20:00 y 21:00. "
+            "Policía con C.P 132.048 y C.P. 152.278. Instructor: 132048."
+        )
+        out = anonymize(text)
+        self.assertEqual(out.count("[DOMICILIO_1]"), 3)
+        self.assertNotIn("Olmo", out)
+        self.assertNotIn("P01", out)
+        self.assertIn("C.P [CARNE_1] y C.P. [CARNE_2]. Instructor: [CARNE_1].", out)
+
 
 if __name__ == "__main__":
     unittest.main()

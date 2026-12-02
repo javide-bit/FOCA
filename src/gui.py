@@ -740,10 +740,13 @@ class MarkdownSanitizerGUI:
                     self.file_tree.insert("", tk.END, iid=target, values=(ext, target, size_kb, "-", "Pendiente"))
                     added += 1
             elif os.path.isdir(target):
-                for root_dir, _, files in os.walk(target):
-                    for f in files:
+                for root_dir, subdirs, files in os.walk(target):
+                    subdirs.sort()
+                    for f in sorted(files):
                         full_p = os.path.normpath(os.path.join(root_dir, f))
-                        if file_handlers.is_supported_file(full_p) and full_p not in self.file_paths:
+                        if (file_handlers.is_supported_file(full_p)
+                                and not file_handlers.is_generated_output(f)
+                                and full_p not in self.file_paths):
                             self.file_paths.append(full_p)
                             ext = os.path.splitext(full_p)[1].upper().replace(".", "")
                             size_kb = f"{max(1, os.path.getsize(full_p) // 1024)} KB"

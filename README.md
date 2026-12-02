@@ -1,4 +1,4 @@
-# <img src="src/assets/foca-logo-64.png" width="48" height="48" alt="FOCA Logo" style="vertical-align: middle;"> FOCA v2.1 - Limpiador y Anonimizador Local de Documentos
+# <img src="src/assets/foca-logo-64.png" width="48" height="48" alt="FOCA Logo" style="vertical-align: middle;"> FOCA v2.2 - Limpiador y Anonimizador Local de Documentos
 
 Herramienta **100% local, offline y privada**, sin conexión a internet ni dependencias externas obligatorias, diseñada para buscar, eliminar, seudonimizar y auditar datos personales, sensibles y oficiales en documentos de múltiples formatos de forma segura y rápida.
 
@@ -133,6 +133,20 @@ Las copias de actas terminan en `.anon.md`. El modo habitual usa etiquetas con i
 **`mapping.json` permite reidentificar.** Contiene los valores y variantes originales y debe mantenerse separado de las copias destinadas a compartir. FOCA lo guarda en `%LOCALAPPDATA%/FOCA/correspondencias/` o en la ruta privada de `--mapping-dir`. La tabla y el registro se guardan fuera de los repositorios Git y de las carpetas de salida.
 
 Edita la lista de exclusión, los nombres de pila y los títulos válidos en `src/config/ocr.json`, y los apodos en `src/config/hipocoristicos.json`. `FOCA_CONFIG_DIR` permite usar otra carpeta de configuración. Para el filtro léxico, FOCA busca un diccionario Hunspell español instalado localmente, incluido el de LibreOffice. También puedes indicar `FOCA_SPANISH_DICTIONARY`; en equipos sin diccionario general se usa el vocabulario de respaldo de la configuración.
+
+### Redacción de capturas y PDF visual
+
+La regla de imágenes y adjuntos está activa al abrir FOCA y retira sus referencias del Markdown. Para conservar el diseño del PDF, la redacción visual admite zonas ya revisadas. Cada clave del JSON es un número de página desde 1 y cada rectángulo usa puntos medidos desde la esquina superior izquierda de la página visible.
+
+```json
+{"1": [[120, 155, 390, 300]], "3": [[410, 56, 505, 140]]}
+```
+
+```powershell
+FOCA.exe original.pdf --visual-regions zonas.json --visual-output copia-visual.pdf
+```
+
+FOCA escribe un PDF nuevo con una imagen por página y borra las zonas indicadas en los píxeles. El PDF visual conserva la apariencia de las zonas restantes y requiere revisar también sus fotos y capturas.
 
 ---
 

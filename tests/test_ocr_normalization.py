@@ -73,6 +73,13 @@ class TestOCRNormalization(unittest.TestCase):
         self.assertTrue(is_spanish_word("ovulos"))
         self.assertFalse(is_spanish_word("elia"))
 
+    def test_spaced_heading_preserved_and_single_letters_rejected_as_person(self):
+        source = "A D V E R T E N C I A S   L E G A L E S :\nTexto de la diligencia.\n"
+        self.assertEqual(clean_ocr(source).text, source)
+        for sample in ("R T", "N C", "L E S", "posee fotos de los daños"):
+            with self.subTest(sample=sample):
+                self.assertIsNone(person_span(sample, 0, len(sample), strong=True))
+
 
 if __name__ == "__main__":
     unittest.main()

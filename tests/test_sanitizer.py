@@ -381,6 +381,78 @@ class TestMarkdownSanitizer(unittest.TestCase):
         res = self.sanitizer.sanitize("Vive en Andalucía.")
         self.assertIn("Andalucía", res.cleaned_text)
 
+    def test_wrapped_urls_prevent_false_dni_ssn_and_preserve_closing_guillemet(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        text = (
+            "1. «Nota» (https://web.archive.org/web/20181212211\n"
+            "546/https://www.bbc.co.uk/news/world-afric\n"
+            "a-13964550).\n"
+            "2. «Artículo» (https://ejemplo.org/abci-3\n"
+            "02746461523-20190712_galeria.html).\n"
+            "3. «Decreto» (http://ejemplo.org/su-majestad-mohamed-vi-dn\n"
+            "20040001724-2004-12-06/123456789-0abc).\n"
+            "Mohamed VI habló.\n"
+            "Obtenido de «https://es.wikipedia.org/w/index.php?title=Mohamed_VI_de_Marruecos&oldid=176»"
+        )
+        res = san.sanitize(text)
+        self.assertFalse(any(c.rule_id in {"dni_nie_cif", "ssn_es"} for c in res.changes_log))
+        self.assertIn("Obtenido de «[ENLACE_ELIMINADO]»", res.cleaned_text)
+        self.assertNotIn("su-majestad-mohamed-vi", res.cleaned_text)
+
+    def test_heading_boundary_email_ocr_and_personal_handle(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        text = (
+            "Alvise dona fondos a la asociación de Jordi Sabaté\n\n"
+            "## Antonio Rodríguez\n\n"
+            "Lidia Ramírez\n\n"
+            "## ‘Antonio Rodríguez\n\n"
+            "Antonio Rodríguez (Madrid, 1976) es jefe de Redacción. e GantonioRG9\n\n"
+            "ar@theobjectivecom"
+        )
+        res = san.sanitize(text)
+        self.assertNotIn("Antonio Rodríguez", res.cleaned_text)
+        self.assertNotIn("GantonioRG9", res.cleaned_text)
+        self.assertNotIn("ar@theobjectivecom", res.cleaned_text)
+        self.assertIn("[EMAIL_1]", res.cleaned_text)
+        self.assertIn("[USUARIO_1]", res.cleaned_text)
+        self.assertEqual(res.cleaned_text.count(res.pseudonym_map["Antonio Rodríguez"]), 3)
+        self.assertEqual(res.cleaned_text.count(res.pseudonym_map["Jordi Sabaté"]), 1)
+
+    def test_sentence_split_caps_heading_nonperson_words_and_sensitive_links(self):
+        san = MarkdownSanitizer(mode="pseudonym")
+        text = (
+            "UNA VILLA DE LUJO DE 150.000 EUROS POR SEMANA\n"
+            "Operativo para Abdellatif Hammouchi. Fuentes policiales denuncian los hechos.\n"
+            "Abdellatif Hammouchi llegó con Bouchaib\n"
+            "Lahlali y Amine Erras. Abtellatiff Hammouchi y Hammochi viajaron; Hammochi regresó.\n"
+            "Fuentes policiales aseguran que no hubo comentarios.\n\n"
+            "## Fortuna personal\n"
+            "Caballero de la Real y Distinguida Orden de Carlos III.\n"
+            "Ostenta el cargo de Amir al-Mu'minin. Especialmente tras el Hirak.\n"
+            "Viajó a [Melilla](https://es.wikipedia.org/wiki/Melilla) y vio a "
+            "[Recep Erdoğan](https://es.wikipedia.org/wiki/Recep_Tayyip_Erdo%C4%9Fan).\n"
+            "6. West, Thomas; Alianak, Sonia (11 de mayo de 2022).\n"
+            "[40.](https://es.wikipedia.org/wiki/Ignacio_Cembrero) "
+            "[Cembrero, Ignacio (6 de septiembre de](https://es.wikipedia.org/wiki/Ignacio_Cembrero) 2009). ***Le Monde***.\n"
+            "«Marokko - König im Besitz einer der schönsten Segelyachten der Welt»."
+        )
+        res = san.sanitize(text)
+        self.assertIn("UNA VILLA DE LUJO DE 150.000 EUROS POR SEMANA", res.cleaned_text)
+        self.assertIn("Fuentes policiales denuncian", res.cleaned_text)
+        self.assertIn("Fuentes policiales aseguran", res.cleaned_text)
+        self.assertIn("## Fortuna personal", res.cleaned_text)
+        self.assertIn("Orden de Carlos III", res.cleaned_text)
+        self.assertIn("Amir al-Mu'minin", res.cleaned_text)
+        self.assertIn("tras el Hirak", res.cleaned_text)
+        self.assertIn("Le Monde", res.cleaned_text)
+        self.assertIn("Segelyachten", res.cleaned_text)
+        for leak in ("Hammouchi", "Hammochi", "Bouchaib", "Lahlali", "West, Thomas", "Alianak, Sonia",
+                     "Recep_Tayyip", "Ignacio_Cembrero", "wiki/Melilla", "[[ZONA", "[[PERSONA"):
+            self.assertNotIn(leak, res.cleaned_text)
+        tag = res.pseudonym_map["Abdellatif Hammouchi"]
+        self.assertEqual(res.pseudonym_map["Abtellatiff Hammouchi"], tag)
+        self.assertEqual(res.pseudonym_map["Hammochi"], tag)
+
 
 if __name__ == "__main__":
     unittest.main()

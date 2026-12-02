@@ -39,6 +39,30 @@ class TestAuditoria(unittest.TestCase):
 
 
 class TestPdfSinTexto(unittest.TestCase):
+    def test_pdf_visual_borra_los_pixeles_y_no_copia_capas(self):
+        import pymupdf as fitz
+        from pathlib import Path
+        from visual_pdf import redact_pdf_visual
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, result, geometry = (root / n for n in ("original.pdf", "seguro.pdf", "zonas.json"))
+            with fitz.open() as document:
+                page = document.new_page(width=180, height=140)
+                page.insert_text((20, 44), "Texto que hay que borrar")
+                page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(10, 20, 165, 70),
+                                  "uri": "https://example.org/oculto"})
+                document.embfile_add("oculto.txt", b"Adjunto que no se copia")
+                document.save(source)
+            geometry.write_text('{"1": [[10,20,165,70]]}', encoding="utf-8")
+            redact_pdf_visual(source, result, geometry)
+            with fitz.open(result) as document:
+                page = document[0]
+                self.assertEqual(len(page.get_images(full=True)), 1)
+                self.assertEqual(document.embfile_count(), 0)
+                self.assertFalse(page.get_text() or page.get_links())
+                self.assertEqual(max(page.get_pixmap(clip=fitz.Rect(12, 22, 163, 68)).samples), 0)
+
     def test_tiene_texto(self):
         self.assertFalse(file_handlers.tiene_texto("<!-- Página 1 -->\n\n\n<!-- Página 2 -->\n"))
         self.assertTrue(file_handlers.tiene_texto("<!-- Página 1 -->\nDenuncia de Juan PEREZ GARCIA"))

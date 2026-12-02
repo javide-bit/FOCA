@@ -4,7 +4,7 @@ Especializado en protección de documentos oficiales, electorales, policiales y 
 Soporta sustitución por etiquetas, borrado y seudonimización consistente (PERSONA_1, PERSONA_2...).
 """
 
-APP_VERSION = "2.1"  # versión única de FOCA (GUI, CLI, certificado y build)
+APP_VERSION = "2.2"  # versión única de FOCA (GUI, CLI, certificado y build)
 
 import json
 import re
@@ -16,6 +16,7 @@ from typing import Dict, List, Pattern, Tuple, Optional, Callable, Any
 
 from markdown_links import ajustar_enfasis, proteger_urls, quitar_adjuntos_visuales, restaurar_urls, texto_para_nombres
 from name_variants import nombre_regnal_en_url, variantes_regnales
+from ocr_normalization import is_given_name, is_spanish_word
 
 
 # Palabras clave y entidades institucionales que NUNCA deben borrarse como nombres de personas
@@ -89,19 +90,49 @@ _PLATFORM_BRANDS = {
     "spotify", "tiktok", "whatsapp", "youtube", "monzo", "deepseek", "netcup",
 }
 _NONPERSON_WORDS = {
-    "ascendencia", "caballero", "consorte", "controversias", "descendencia",
-    "excentricidades", "familia", "fallecimiento", "hijo", "hijos", "king", "lalla", "madre",
-    "moulay", "mulay", "nacido", "nacimiento", "opresion", "padre", "predecesor",
-    "prince", "princesa", "princess", "principe", "queen", "ramadan", "reina", "reinado",
-    "reine", "religion", "residencia", "rey", "roi", "salud", "sidi", "sucesion", "sucesor",
-    "sultan", "suni", "titulos",
+    "ascendencia", "behind", "biografia", "caballero", "confidencial", "consorte", "controversias",
+    "descendencia", "diario", "excentricidades", "extranjeras", "extranjeros", "familia",
+    "fallecimiento", "fortuna", "fuentes", "heredera", "heredero", "hijo", "hijos", "king",
+    "lalla", "madre", "marroqui", "marroquies", "monde", "moulay", "mulay", "nacionales",
+    "nacido", "nacimiento", "opresion", "padre", "predecesor", "prince", "princesa", "princess",
+    "principe", "queen", "ramadan", "real", "reina", "reinado", "reine", "religion", "residencia",
+    "rey", "roi", "salud", "sidi", "sucesion", "sucesor", "sultan", "suni", "titulos",
+}
+_PUBLICATIONS = {
+    "le monde", "el confidencial", "el pais", "el mundo", "la razon", "el espanol",
+    "diario republica", "diario de sevilla", "the guardian", "the economist", "bbc news",
+    "jeune afrique", "orient xxi", "le matin", "le matin maroc", "demain online",
+    "maghreb post", "ouest france", "vanitatis", "forbes", "revista vanity fair",
+    "the objective", "theobjective", "abc",
+}
+_COUNTRY_PLACES = {
+    "alemania", "argentina", "belgica", "brasil", "camerun", "china", "costa de marfil",
+    "egipto", "espana", "estados unidos", "francia", "gabon", "guinea", "israel", "italia",
+    "jordania", "libano", "marruecos", "nigeria", "palestina", "paris", "rabat", "rusia",
+    "senegal", "sevilla", "tanger", "turquia", "ucrania",
+}
+_CAPS_STOP_FIRST = {
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "por", "para", "con", "sin",
+    "ni", "no", "desde", "hasta", "entre", "sobre", "contra", "ante", "bajo", "tras", "segun",
+}
+_CAPS_STOP_INNER = {
+    "por", "para", "con", "sin", "ni", "euros", "euro", "dolares", "semana", "semanas",
+    "mes", "meses", "anos", "dias", "horas", "villa", "lujo", "confirma", "desmiente",
+}
+_URL_SAFE_SINGLE_WORDS = {
+    "maroc", "morocco", "spain", "espana", "paris", "world", "king", "prince", "princess",
+    "royal", "africa", "arab", "islam", "news", "article", "profile", "story", "report",
+    "politique", "monde", "internacional", "sociedad", "economia", "cultura", "realeza",
+    "casas", "reales", "madrid", "rabat", "france", "deutsch", "english",
 }
 _ORG_SUFFIX = re.compile(r"\s+(?:S\.?\s*[AL]\.?\s*U?\.?|S\.?\s*R\.?\s*L\.?)$", re.I)
 _ORG_CONTEXT = re.compile(r"\b(?:la|una|su|dicha)\s+(?:empresa|marca|compa[ñn][ií]a|plataforma)\s+[«‘'\"]?$", re.I)
 _ORG_DESCRIPTION = re.compile(r"\s*(?:,\s*(?:el|un)\s+(?:mayor\s+)?banco\b|\.\s*(?:ISBN|OCLC)\b)", re.I)
 _ORG_TERMS = re.compile(
     r"\b(?:European Commission|Digital Services(?: Coordinators?)?|Publishing DSA|"
-    r"Demain Online|Monzo Bank)\b", re.I
+    r"Demain Online|Monzo Bank|Le Monde|El Confidencial|El Pa[ií]s|El Mundo|La Raz[oó]n|"
+    r"El Espa[ñn]ol|Diario Rep[úu]blica|Diario de Sevilla|Jeune Afrique|Orient XXI|"
+    r"Ouest France|Le Matin(?: Maroc| d'Alg[eé]rie)?|Maghreb-Post|The Guardian|The Economist)\b", re.I
 )
 _TECH_LABEL = re.compile(
     r"\b(?:osint|osintomati(?:co(?:ps)?)?|bot|bots|phishing|polling|username|lang|"
@@ -114,21 +145,81 @@ _SOCIAL_URL = re.compile(r"(?i)^https?://(?:www\.)?(?:linkedin\.com/(?:in|pub)/|
                          r"(?:t\.me|twitter\.com|x\.com)/(?!share/|intent/))[^/?#]+")
 _SERVICE_TOKEN = re.compile(r"(?i)(?<!\w)\d{7,15}[ \t]*[:;][ \t]*(?=[a-z0-9_-]*[a-z])"
                             r"[a-z0-9_-]{7,}(?:\.{2,3}|…)?(?![\w-])")
-_DISTINCTION = re.compile(r"\b(?:real|distinguida|imperial)\s+orden\b", re.I)
+_DISTINCTION = re.compile(r"\b(?:(?:real|distinguida|imperial)\s+orden|orden\s+de(?:l|\s+la)?)\b", re.I)
+_DISTINCTION_BEFORE = re.compile(r"\borden\s+(?:de(?:l|\s+la)?\s+)$", re.I)
+_TITLE_BEFORE = re.compile(r"\b(?:cargo|t[ií]tulo|tratamiento|dignidad)\s+de\s+$", re.I)
+_GERMAN_BEFORE = re.compile(r"\b(?:der|die|das|den|dem|des|ein|eine|einer|einen|einem|sch[öo]nsten|im|zum|zur|vom)\s+$")
+_LOWER_ARTICLE_BEFORE = re.compile(r"(?:^|[\s(«“\"'])(?:el|la|los|las)[ \t]+$")
+_ALIAS_BEFORE = re.compile(r"(?:(?:tambi[eé]n\s+)?conocid[oa]\s+como|apodad[oa]|alias)\s+[«‘'\"]?$", re.I)
+_SENTENCE_SPLIT = re.compile(
+    r"(?<!\b(?:Sr|Dr|St|Mr|Ms|Jr))\.[ \t]+(?=[A-ZÁÉÍÓÚÜÑ])|[;!?]+[ \t]*|\r?\n[ \t]*\r?\n"
+)
+_MIDDLE_INITIAL = re.compile(r"(?<!\w)[A-HJ-ZÁÉÍÓÚÜÑ]$")
+_LEADING_NOISE = re.compile(
+    r"^(?:(?:King|Queen|Prince|Princess|Sult[áa]n|Rey|Reina|Roi|Reine|Pr[ií]ncipe|Princesa|"
+    r"Behind|How|Why|About|Predecesor|Sucesor|Heredero|Padre|Madre|Consorte|Hijos?|"
+    r"Extranjeras|Nacionales|Caballero|El|La|Los|Las|Le|Les)[ \t]+)+",
+    re.I,
+)
+_TRAILING_LOC = re.compile(r"[ \t]+(?:de|del)[ \t]+(?P<place>[A-ZÁÉÍÓÚÜÑ][^\W\d_]+(?:[ \t]+(?:de|del|la|las|los)?[ \t]*[A-ZÁÉÍÓÚÜÑ][^\W\d_]+){0,3})$")
+_TRAILING_FOOTNOTE = re.compile(r"(?:\.\d+|\d+)$")
 _ALIAS_LINK = re.compile(
     r"\s*,?\s*(?:(?:(?:tambi[eé]n\s+)?conocid[oa]\s+como|apodad[oa]|alias)\s+[«‘'\"]?|"
     r"\(\s*desde\s+entonces[\s;]+)\s*", re.I
 )
+_FUTURE_REGNAL_LINK = re.compile(
+    r"\(\s*y[ \t]+futuro[ \t]+(?P<regnal>(?:Has[áa]n|Hass[áa]n|Moham+ed|Muham+ad)[ \t]+[IVX]{1,6})\s*\)[ \t]+"
+    r"(?P<royal>(?:Moulay|Mulay)[ \t]+[A-ZÁÉÍÓÚÜÑ][^\W\d_]+)",
+    re.I,
+)
 _NAME_WORD = re.compile(r"[^\W\d_]+")
 _NAME_TAIL = re.compile(r"(?:\s+(?:de|del|la|el|en|of|the))+$", re.I)
+_ROYAL_TITLE_NAME = re.compile(
+    r"(?<!\w)(?P<name>(?:Moulay|Mulay|Lalla)(?:[ \t]+|[ \t]*\r?\n[ \t]*)"
+    r"(?!(?:Moulay|Mulay|Lalla)\b)[A-ZÁÉÍÓÚÜÑ][^\W\d_]+"
+    r"(?:(?:[ \t]+(?:(?:ben|bin|bint|ould|ou|al-|el-)(?:[ \t]+|[ \t]*\r?\n[ \t]*)?)*)"
+    r"(?!(?:Moulay|Mulay|Lalla)\b)[A-ZÁÉÍÓÚÜÑ][^\W\d_]+(?:-[A-ZÁÉÍÓÚÜÑa-záéíóúüñ]+)?){0,4})(?!\w)"
+)
 _ROYAL_RELATIVE = re.compile(
     r"(?i:\b(?:pr[ií]ncipe|princesa)(?:[ \t]+hereder[oa])?)[ \t]+"
-    r"(?P<name>(?:Moulay|Mulay|Lalla)[ \t]+[A-ZÁÉÍÓÚÑ][^\W\d_]+)"
+    r"(?!(?i:hereder[oa]|consorte|de|del|en|y|o|con|para|que|sin)\b)"
+    r"(?P<name>(?:(?:Moulay|Mulay|Lalla)(?:[ \t]+|[ \t]*\r?\n[ \t]*))?[A-ZÁÉÍÓÚÜÑ][^\W\d_]+)(?!\w)"
 )
-_BIB_AUTHOR = re.compile(
-    r"\b\d{1,3}\.[ \t]+(?P<name>(?P<surname>[A-ZÁÉÍÓÚÜÑ][^\W\d_]+(?:[-’'][^\W\d_]+)*)[ \t]*,"
-    r"[ \t]*(?P<given>[A-ZÁÉÍÓÚÜÑ][^\W\d_]+(?:[ \t]+[A-ZÁÉÍÓÚÜÑ][^\W\d_]+){0,2}))"
-    r"(?=[ \t]*\(\d{1,4}(?:[ \t]+de\b|\)))"
+_SHORT_NONNAME_3 = frozenset({
+    "the", "and", "for", "les", "des", "del", "los", "las", "una", "uno", "con", "por", "sin",
+    "que", "san", "van", "von", "ben", "bin", "rey", "don", "der", "die", "das", "den", "dem",
+    "ein", "und", "von", "par", "sur", "aux", "est", "son", "ses", "nos", "vos", "not", "but",
+})
+
+
+def _split_entity_pieces(text: str) -> List[Tuple[int, str]]:
+    """Divide una entidad NER en sub-tramos seguros respetando iniciales (p. ej. 'George W. Bush')."""
+    pieces = []
+    start = 0
+    for m in _SENTENCE_SPLIT.finditer(text):
+        if m[0].startswith("."):
+            before = text[start:m.start()]
+            after = text[m.end():]
+            next_word = _NAME_WORD.match(after)
+            if _MIDDLE_INITIAL.search(before) and next_word and not is_spanish_word(next_word[0]):
+                continue
+        pieces.append((start, text[start:m.start()]))
+        start = m.end()
+    pieces.append((start, text[start:]))
+    return pieces
+_PATRONYMIC_NAME = re.compile(
+    r"(?<!\w)(?P<name>[A-ZÁÉÍÓÚÜÑ][^\W\d_]+(?:[ \t]+(?:ould|ou|ben|bin|bint)[ \t]+[A-ZÁÉÍÓÚÜÑ][^\W\d_]+)+"
+    r"(?:[ \t]+[A-ZÁÉÍÓÚÜÑ][^\W\d_]+){0,2})(?!\w)"
+)
+_BIB_BLOCK = re.compile(
+    r"\b\d{1,3}\.[ \t]+(?P<authors>[^\r\n«»“”()]{4,120}?)"
+    r"(?=[ \t]*(?:\(\d{1,4}(?:[ \t]+de\b|\))|\.[ \t]*[«“\"]))"
+)
+_BIB_ENTRY = re.compile(
+    r"^(?:[A-ZÁÉÍÓÚÜÑ][^\W\d_]+[ \t]*,[ \t]*)?"
+    r"(?P<surname>[A-ZÁÉÍÓÚÜÑ][^\W\d_]+(?:[-’'][^\W\d_]+)*(?:[ \t]+(?:[A-ZÁÉÍÓÚÜÑ][^\W\d_]+|[IVX]{1,4}))?)"
+    r"[ \t]*,{1,2}[ \t]*"
+    r"(?P<given>(?:[A-ZÁÉÍÓÚÜÑ]\.|[A-ZÁÉÍÓÚÜÑ][^\W\d_]+)(?:[ \t]+(?:[A-ZÁÉÍÓÚÜÑ]\.|[A-ZÁÉÍÓÚÜÑ][^\W\d_]+)){0,2})$"
 )
 _PLACE_CONTEXT = re.compile(
     r"\b(?:(?:ciudad|provincia|municipio|pueblo|localidad|regi[oó]n|barrio)\s+de|en|desde|hacia|hasta)\s*$", re.I
@@ -139,7 +230,7 @@ _BYLINE = re.compile(
     rf"|[ \t]*(?:#{{1,6}}[ \t]+)?[Pp]or[ \t]+)"
     rf"(?P<name>{_CAPITAL_NAME}(?:[ \t]+{_CAPITAL_NAME}){{1,4}})(?=[ \t]*(?:\(|[·|]|\r?$))"
 )
-_DESCRIPTIVE_HEADING = re.compile(r"^#{1,6}[ \t]+(?:(?:EL|LA|LOS|LAS|UN|UNA)\b|[^\r\n]*\d)", re.M)
+_DESCRIPTIVE_HEADING = re.compile(r"^(?:#{1,6}[ \t]+)?(?:(?:EL|LA|LOS|LAS|UN|UNA)\b|[^\r\n]*\d)", re.M)
 _BIRTH_DETAILS = re.compile(
     r"(?i)\b(nacid[oa]\s+en\s+)([A-ZÁÉÍÓÚÑa-záéíóúñ\s\(\)]{2,35}?),?\s+"
     r"(?:el(?:\s+d[ií]a)?\s+)(\d{1,2}[\/\.-]\d{1,2}[\/\.-]\d{2,4})"
@@ -153,7 +244,80 @@ _LICENSE_PLATE_PATTERN = re.compile(
     r"\b\d{4}[\s.-]?[B-DF-HJ-NPR-TV-Z]{3}\b|"
     r"\b(?:[A-Z]{1,2}[\s.-]?\d{4}[\s.-]?[A-Z]{1,2})\b"
 )
-_EMAIL_PATTERN = re.compile(r"\b[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\b", re.IGNORECASE)
+_EMAIL_PATTERN = re.compile(
+    r"\b[a-zA-Z0-9_.+-]+@(?:[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+|[a-zA-Z0-9-]{3,}(?:com|org|net|edu|gov|info|es))\b",
+    re.IGNORECASE,
+)
+_PERSONAL_HANDLE = re.compile(r"(?<![\w@\[])([A-Za-z][A-Za-z0-9_.]{4,28}\d+)(?!\w)")
+
+
+def _royal_key(text: str) -> str:
+    key = _name_key(text)
+    if key.startswith("moulay "):
+        key = "mulay " + key[7:]
+    if key == "mulay hassan":
+        return "mulay hasan"
+    if key in {"lalla khadiya", "khadiya"}:
+        return key.replace("khadiya", "khadija")
+    return key
+
+
+def _extract_bib_authors(view: str) -> Dict[str, str]:
+    raw_entries: List[Tuple[str, str, str]] = []
+    for block in _BIB_BLOCK.finditer(view):
+        chunk = block["authors"].strip()
+        if not chunk or "," not in chunk:
+            continue
+        parts = [p.strip() for p in chunk.split(";") if p.strip()]
+        if not (1 <= len(parts) <= 4):
+            continue
+        parsed = []
+        valid = True
+        for part in parts:
+            m = _BIB_ENTRY.match(part)
+            if not m:
+                valid = False
+                break
+            surname_key = _name_key(m["surname"])
+            given_key = _name_key(m["given"])
+            if not surname_key or not given_key or any(k in part.upper() for k in EXCLUDED_OFFICIAL_KEYWORDS):
+                valid = False
+                break
+            parsed.append((" ".join(part.split()), given_key, surname_key))
+        if valid:
+            raw_entries.extend(parsed)
+
+    # Unifica errores tipográficos de apellido con mismo nombre de pila (p. ej. Cembrero / Cembero / Cemberro)
+    # y pares invertidos ("Peregil, Francisco" vs "Francisco, Peregil").
+    by_given = defaultdict(Counter)
+    for _, given_key, surname_key in raw_entries:
+        by_given[given_key][surname_key] += 1
+    pair_counts = Counter((g, s) for _, g, s in raw_entries)
+
+    canonical_surname: Dict[Tuple[str, str], str] = {}
+    for given_key, surnames in by_given.items():
+        ranked = [s for s, _ in surnames.most_common()]
+        for s in ranked:
+            best = s
+            for cand in ranked:
+                if cand == s or surnames[cand] <= surnames[s]:
+                    continue
+                if len(s) >= 6 and len(cand) >= 6 and s[:3] == cand[:3]:
+                    if _missing_letter(s, cand) or _missing_letter(cand, s) or (
+                        len(s) == len(cand) and sum(a != b for a, b in zip(s, cand)) <= 2
+                    ):
+                        best = cand
+                        break
+            canonical_surname[given_key, s] = best
+
+    authors: Dict[str, str] = {}
+    for surface, given_key, surname_key in raw_entries:
+        # Si existe el par invertido con igual o mayor frecuencia y dado=nombre de pila conocido, unifica.
+        if (surname_key, given_key) in pair_counts and not is_given_name(given_key) and is_given_name(surname_key):
+            given_key, surname_key = surname_key, given_key
+        canon_sur = canonical_surname.get((given_key, surname_key), surname_key)
+        authors[surface] = f"{given_key} {canon_sur}"
+    return authors
 
 
 def _name_key(text: str) -> str:
@@ -192,9 +356,9 @@ def _middle_name_ocr(name, names, body):
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
-def _person_targets(body: str, entities) -> Dict[str, str]:
+def _person_targets(body: str, entities, *, extra_identities: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Relaciona variantes de nombre y alias que identifican a una única persona."""
-    names = [(e, _name_key(e.text)) for e in entities]
+    names = [(e, _royal_key(e.text)) for e in entities]
     full_names = Counter(name for _, name in names if " " in name)
     repeated_by_tail = defaultdict(list)
     for name, count in full_names.items():
@@ -233,13 +397,33 @@ def _person_targets(body: str, entities) -> Dict[str, str]:
 
     owners = defaultdict(set)
     spellings = defaultdict(set)
+    short_pairs = defaultdict(set)
+    short_pair_spellings = defaultdict(set)
     for entity, name in names:
         if name in full_names:
-            for part in _NAME_WORD.findall(entity.text):
+            canon = identities.get(name, name)
+            raw_parts = [p for p in _NAME_WORD.findall(entity.text) if p[0].isupper()]
+            for idx, part in enumerate(raw_parts):
                 word = _name_key(part)
-                if len(word) >= 4 and word not in _PLATFORM_BRANDS and word not in _NONPERSON_WORDS:
-                    owners[word].add(identities.get(name, name))
+                if word in _PLATFORM_BRANDS or word in _NONPERSON_WORDS:
+                    continue
+                if len(word) >= 4 or (idx == 0 and len(word) == 3 and len(raw_parts) >= 3
+                                      and word not in _SHORT_NONNAME_3 and not is_spanish_word(part)):
+                    owners[word].add(canon)
                     spellings[word].add(part)
+            # Forma abreviada "Nombre Apellido" para nombres de 3 palabras (p. ej. "Abu Bakr Azaitar" -> "Abu Azaitar").
+            if len(raw_parts) == 3 and _name_key(raw_parts[0]) not in _NONPERSON_WORDS:
+                pair = f"{raw_parts[0]} {raw_parts[2]}"
+                pair_key = _name_key(pair)
+                short_pairs[pair_key].add(canon)
+                short_pair_spellings[pair_key].add(pair)
+
+    if extra_identities:
+        for surface, canon in extra_identities.items():
+            if " " in canon:
+                for word in canon.split():
+                    if len(word) >= 4 and word not in _PLATFORM_BRANDS and word not in _NONPERSON_WORDS:
+                        owners[word].add(canon)
 
     unique_aliases = {word: next(iter(groups)) for word, groups in owners.items() if len(groups) == 1}
     # Una letra omitida en un apellido largo solo se corrige con un único
@@ -259,7 +443,26 @@ def _person_targets(body: str, entities) -> Dict[str, str]:
             unique_aliases[key] = unique_aliases[next(iter(candidates))]
             spellings[key].add(word)
 
+    # También recupera variantes tipográficas del nombre de pila delante de un apellido repetido
+    # aunque spaCy haya etiquetado la variante como LOC (p. ej. "Abtellatiff Hammouchi").
+    extra_full = {}
+    for tail, firsts in repeated_by_tail.items():
+        if len(firsts) != 1 or " " in tail or len(tail) < 6:
+            continue
+        original_first = firsts[0]
+        canon = identities.get(f"{original_first} {tail}", f"{original_first} {tail}")
+        for m in re.finditer(rf"\b([A-ZÁÉÍÓÚÜÑ][^\W\d_]{{5,}})[ \t\r\n]+({re.escape(tail)})\b", body, re.I):
+            cand_first = _name_key(m[1])
+            if cand_first != original_first and _given_name_typo(cand_first, original_first):
+                extra_full[" ".join(m[0].split())] = canon
+
     targets = {part: identity for word, identity in unique_aliases.items() for part in spellings[word]}
+    for pair_key, groups in short_pairs.items():
+        if len(groups) == 1:
+            canon = next(iter(groups))
+            for surface in short_pair_spellings[pair_key]:
+                targets[surface] = canon
+    targets.update(extra_full)
     for entity, name in names:
         targets[" ".join(entity.text.split())] = identities.get(name, unique_aliases.get(name, name))
     return targets
@@ -268,7 +471,7 @@ def _person_targets(body: str, entities) -> Dict[str, str]:
 def _match_names(text, names):
     if not names:
         return []
-    patterns = [r"[ \t]+".join(map(re.escape, name.split()))
+    patterns = [r"[ \t\r\n]+".join(map(re.escape, name.split()))
                 for name in sorted(names, key=lambda name: (-len(name), name))]
     return re.finditer(r"(?<!\w)(?:" + "|".join(patterns) + r")(?!\w)", text)
 
@@ -717,9 +920,10 @@ class MarkdownSanitizer:
         # 4. Seguridad Social (NUSS / NAF)
         if self.rules.get("ssn_es") and self.rules["ssn_es"].enabled:
             pattern_ssn = re.compile(
-                r"(?i)(?<=\b)(?:(?:NUSS|NAF|Seguridad\s+Social)\s*[:=]?\s*)?(?:\b\d{2}[\s./-]?\d{7,8}[\s./-]?\d{2}\b)"
+                r"(?i)(?:\b(?:NUSS|NAF|Seguridad\s+Social)\s*[:=]?\s*\d{2}[\s./-]?\d{7,8}[\s./-]?\d{2}\b|"
+                r"\b(?:0[1-9]|[1-4]\d|5[0-3])(?:([\s.-])\d{8}\1\d{2}|\d{10})\b)"
             )
-            matches = pattern_ssn.findall(body)
+            matches = [m[0] for m in pattern_ssn.finditer(body)]
             if matches:
                 counts[self.rules["ssn_es"].name] = len(matches)
                 total_changes += len(matches)
@@ -893,49 +1097,136 @@ class MarkdownSanitizer:
         no_persona: set = set()
         view = texto_para_nombres(body)
         known_variants = variantes_regnales(view) if ner_on else {}
-        authors = {" ".join(m["name"].split()):
-                   _name_key(f'{m["given"]} {m["surname"]}')
-                   for m in _BIB_AUTHOR.finditer(view)} if ner_on else {}
+        authors = _extract_bib_authors(view) if ner_on else {}
 
         def es_no_persona(txt: str) -> bool:
             key = _name_key(txt)
             return (key in no_persona or key in _PLATFORM_BRANDS or key in _NONPERSON_WORDS
+                    or key in _PUBLICATIONS
                     or bool(_ORG_TERMS.search(txt)) or bool(_TECH_LABEL.search(key))
                     or bool(_ORG_SUFFIX.search(txt)) or bool(_DISTINCTION.search(txt)))
 
+        def is_hard_nonperson(ent) -> bool:
+            key = _name_key(ent.text)
+            return bool(
+                _ORG_SUFFIX.search(ent.text)
+                or _ORG_TERMS.search(ent.text)
+                or key in _PLATFORM_BRANDS
+                or key in _PUBLICATIONS
+                or _TECH_LABEL.search(key)
+                or _ORG_DESCRIPTION.match(view, ent.end_char)
+                or _ORG_CONTEXT.search(view[max(0, ent.start_char - 32):ent.start_char])
+            )
+
         nlp = cargar_ner() if (ner_on or caps_on) else None
+        loc_keys: set = set(_COUNTRY_PLACES)
         if nlp is not None:
             nlp.max_length = max(nlp.max_length, len(body) + 1)
             doc = nlp(view)
-            others = [e for e in doc.ents if e.label_ != "PER" or _ORG_SUFFIX.search(e.text)
-                      or _ORG_TERMS.search(e.text) or _name_key(e.text) in _PLATFORM_BRANDS
-                      or _TECH_LABEL.search(_name_key(e.text))
-                      or _ORG_DESCRIPTION.match(view, e.end_char)
-                      or _ORG_CONTEXT.search(view[max(0, e.start_char - 32):e.start_char])]
+            others = [e for e in doc.ents if e.label_ != "PER" or is_hard_nonperson(e)]
             no_persona = {_name_key(e.text) for e in others}
+            loc_keys.update(_name_key(e.text) for e in doc.ents if e.label_ == "LOC")
         else:
             doc = None
             others = []
 
         if ner_on:
-            relatives = {" ".join(m["name"].split()): _name_key(m["name"])
-                         for m in _ROYAL_RELATIVE.finditer(view)}
+            royal_titled = {}
+            royal_by_given = defaultdict(set)
+            for m in _ROYAL_TITLE_NAME.finditer(view):
+                surface = " ".join(m["name"].split())
+                ident = _royal_key(surface)
+                royal_titled[surface] = ident
+                parts = ident.split()
+                if len(parts) == 2:
+                    royal_by_given[parts[1]].add(ident)
+
+            relatives = dict(royal_titled)
+            # Busca "príncipe/princesa <Nombre>" sobre una vista sin sintaxis pero conservando el rol.
+            role_view = re.sub(r"\*+", " ", body)
+            for m in _ROYAL_RELATIVE.finditer(role_view):
+                surface = " ".join(m["name"].split())
+                if surface in known_variants:
+                    continue
+                rkey = _royal_key(surface)
+                if " " not in rkey and len(royal_by_given.get(rkey, ())) == 1:
+                    relatives[surface] = next(iter(royal_by_given[rkey]))
+                else:
+                    relatives[surface] = rkey
+
+            for m in _PATRONYMIC_NAME.finditer(view):
+                surface = " ".join(m["name"].split())
+                if surface not in known_variants and surface not in relatives:
+                    relatives[surface] = _name_key(surface)
+
+            for m in _FUTURE_REGNAL_LINK.finditer(view):
+                reg_surface = " ".join(m["regnal"].split())
+                roy_ident = _royal_key(m["royal"])
+                if reg_surface in known_variants:
+                    old_ident = known_variants[reg_surface]
+                    for k, v in list(known_variants.items()):
+                        if v == old_ident:
+                            known_variants[k] = roy_ident
+
             personas = []
             if doc is not None:
                 for e in doc.ents:
-                    nombre = _NAME_TAIL.sub("", e.text.strip())
-                    # PROPN descarta verbos a inicio de frase ('Conduce') que el NER toma por persona
-                    if (e.label_ == "PER" and len(nombre) >= 3 and nombre[0].isupper()
-                            and any(t.pos_ == "PROPN" for t in e)
-                            and not es_no_persona(nombre)
-                            and not variantes_regnales(nombre)
-                            and not re.search(r"[\d\[\]|#]", nombre)
-                            and not any(k in nombre.upper() for k in EXCLUDED_OFFICIAL_KEYWORDS)):
-                        start = e.start_char + len(e.text) - len(e.text.lstrip())
-                        personas.append(NameMention(nombre, start, start + len(nombre)))
+                    if e.label_ != "PER" or is_hard_nonperson(e) or not any(t.pos_ == "PROPN" for t in e):
+                        continue
+                    # Divide entidades pegadas por salto de párrafo, punto final o campo separado con ';'.
+                    for rel_start, raw_piece in _split_entity_pieces(e.text):
+                        seg_start = e.start_char + rel_start
+                        stripped = raw_piece.lstrip()
+                        p_start = seg_start + (len(raw_piece) - len(stripped))
+                        nombre = stripped.rstrip(" \t\r\n,.;:")
+                        nombre = _TRAILING_FOOTNOTE.sub("", nombre).rstrip(" \t\r\n,.;:")
+                        nombre = _NAME_TAIL.sub("", nombre).rstrip(" \t\r\n,.;:")
+                        loc_tail = _TRAILING_LOC.search(nombre)
+                        if loc_tail and _name_key(loc_tail["place"]) in loc_keys:
+                            nombre = nombre[:loc_tail.start()].rstrip(" \t\r\n,.;:")
+                        lead = _LEADING_NOISE.match(nombre)
+                        if lead:
+                            p_start += lead.end()
+                            nombre = nombre[lead.end():]
+                        nombre = _NAME_TAIL.sub("", nombre).rstrip(" \t\r\n,.;:")
+                        p_end = p_start + len(nombre)
+                        if len(nombre) < 3 or not nombre[0].isupper():
+                            continue
+                        if re.search(r"[\d\[\]|#]", nombre) or any(k in nombre.upper() for k in EXCLUDED_OFFICIAL_KEYWORDS):
+                            continue
+                        if es_no_persona(nombre) or variantes_regnales(nombre):
+                            continue
+                        # Descarta fragmentos antes de un numeral regnal (p. ej. "Behind Mohammed" + " VI")
+                        if variantes_regnales(view[p_start:min(len(view), p_end + 8)]):
+                            continue
+                        before = view[max(0, p_start - 40):p_start]
+                        if _DISTINCTION_BEFORE.search(before) or _TITLE_BEFORE.search(before):
+                            continue
+                        if " " not in nombre:
+                            nkey = _name_key(nombre)
+                            if nkey in _COUNTRY_PLACES:
+                                continue
+                            if nombre.isupper() and len(nombre) <= 4 and not is_given_name(nombre):
+                                continue
+                            if is_spanish_word(nombre) and not is_given_name(nombre) and not _ALIAS_BEFORE.search(before):
+                                continue
+                            if _GERMAN_BEFORE.search(before):
+                                continue
+                            if not is_given_name(nombre) and _LOWER_ARTICLE_BEFORE.search(before):
+                                continue
+                        personas.append(NameMention(nombre, p_start, p_end))
 
-            definite_targets = known_variants | authors | relatives
-            targets = _person_targets(view, personas) | definite_targets
+            definite_targets = relatives | authors | known_variants
+            person_map = _person_targets(view, personas, extra_identities=authors)
+            # Preserva enlaces explícitos de alias sobre nombres reales (p. ej. "Salma Bennani (desde entonces la princesa Lalla Salma)").
+            for surface in list(relatives):
+                if surface in person_map and person_map[surface] != relatives[surface]:
+                    old_id = relatives[surface]
+                    new_id = person_map[surface]
+                    for k, v in list(definite_targets.items()):
+                        if v == old_id:
+                            definite_targets[k] = new_id
+            targets = person_map | definite_targets
             if targets:
                 definite = list(_match_names(view, [name for name in definite_targets if " " in name]))
                 lexical_view = list(view)
@@ -954,13 +1245,29 @@ class MarkdownSanitizer:
                     name = body[match.start():match.end()]
                     if "][" in name or "](" in name or "\ue000" in name:
                         continue
+                    before_match = view[max(0, match.start() - 40):match.start()]
+                    if _DISTINCTION_BEFORE.search(before_match) or _TITLE_BEFORE.search(before_match):
+                        continue
                     if spelling not in definite_targets and other is not None and other.start_char < match.end():
+                        if is_hard_nonperson(other):
+                            continue
                         surname = identity.rsplit(" ", 1)[-1]
                         key = _name_key(spelling)
-                        if not (other.label_ == "LOC" and other.start_char == match.start()
-                                and other.end_char == match.end() and " " in identity
-                                and (key == surname or _missing_letter(key, surname))
-                                and not _PLACE_CONTEXT.search(view[max(0, match.start() - 40):match.start()])):
+                        if other.label_ == "LOC" and _PLACE_CONTEXT.search(before_match):
+                            continue
+                        exact_other = other.start_char == match.start() and other.end_char == match.end()
+                        is_surname_match = " " in identity and (key == surname or _missing_letter(key, surname))
+                        is_brothers_surname = (
+                            other.label_ in {"ORG", "MISC"} and other.start_char < match.start() and other.end_char == match.end()
+                            and is_surname_match
+                            and bool(re.search(r"(?i)\bherman[oa]s?[ \t]+$", view[other.start_char:match.start()]))
+                        )
+                        is_full_override = exact_other and " " in spelling and other.label_ in {"LOC", "MISC", "ORG"}
+                        is_single_override = (
+                            exact_other and other.label_ in {"LOC", "MISC", "ORG"}
+                            and (is_surname_match or (other.label_ in {"LOC", "MISC"} and key == identity))
+                        )
+                        if not (is_full_override or is_single_override or is_brothers_surname):
                             continue
                     rep = self._get_entity_rep("PERSONA", "names_ner", spelling, identity)
                     record_change("names_ner", name, rep)
@@ -976,7 +1283,9 @@ class MarkdownSanitizer:
         # 10. Nombres con Apellidos en Mayúsculas (Formato Mixto o Mayúsculas completas)
         if self.rules.get("names_caps") and self.rules["names_caps"].enabled:
             pattern_mixed = re.compile(
-                r"\b(?:[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:[ \t]+(?:de[ \t]+(?:la[ \t]+)?|del[ \t]+)?[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)[ \t]+(?:(?:DE[ \t]+(?:LA[ \t]+)?|DEL[ \t]+)?[A-ZÁÉÍÓÚÑ]{2,}(?:[ \t]+(?:DE[ \t]+(?:LA[ \t]+)?|DEL[ \t]+)?[A-ZÁÉÍÓÚÑ]{2,})?)\b"
+                r"\b(?:[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:[ \t]+(?:de[ \t]+(?:la[ \t]+)?|del[ \t]+)?[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)[ \t]+"
+                r"(?:(?:DE[ \t]+(?:LA[ \t]+)?|DEL[ \t]+)?(?!(?:[IVXLCDM]{2,})\b)[A-ZÁÉÍÓÚÑ]{2,}"
+                r"(?:[ \t]+(?:DE[ \t]+(?:LA[ \t]+)?|DEL[ \t]+)?(?!(?:[IVXLCDM]{2,})\b)[A-ZÁÉÍÓÚÑ]{2,})?)\b"
             )
             pattern_all_caps = re.compile(
                 r"\b(?:[A-ZÁÉÍÓÚÑ]{3,}[ \t]+(?:DE[ \t]+(?:LA[ \t]+)?|DEL[ \t]+)?[A-ZÁÉÍÓÚÑ]{3,}(?:[ \t]+(?:DE[ \t]+(?:LA[ \t]+)?|DEL[ \t]+)?[A-ZÁÉÍÓÚÑ]{3,}){1,2})\b"
@@ -987,6 +1296,18 @@ class MarkdownSanitizer:
                 for keyword in EXCLUDED_OFFICIAL_KEYWORDS:
                     if keyword in normalized:
                         return True
+                return False
+
+            def is_common_caps_phrase(text_str: str) -> bool:
+                words = _NAME_WORD.findall(text_str)
+                if not words:
+                    return True
+                keys = [_name_key(w) for w in words]
+                if keys[0] in _CAPS_STOP_FIRST or any(k in _CAPS_STOP_INNER for k in keys):
+                    return True
+                content_words = [w for w, k in zip(words, keys) if k not in {"de", "del", "la", "las", "los", "el", "y"}]
+                if content_words and not any(is_given_name(w) for w in content_words) and all(is_spanish_word(w) for w in content_words):
+                    return True
                 return False
 
             total_name_matches = 0
@@ -1005,7 +1326,7 @@ class MarkdownSanitizer:
 
             def replace_caps(match):
                 line_start = body.rfind("\n", 0, match.start()) + 1
-                if _DESCRIPTIVE_HEADING.match(body, line_start):
+                if _DESCRIPTIVE_HEADING.match(body, line_start) or is_common_caps_phrase(match.group()):
                     return match.group()
                 return redact_name(match.group())
 
@@ -1013,6 +1334,29 @@ class MarkdownSanitizer:
             if total_name_matches > 0:
                 counts[self.rules["names_caps"].name] = total_name_matches
                 total_changes += total_name_matches
+
+        # 10b. Usuarios / alias sociales dañados por OCR que contienen el nombre de una persona detectada (p. ej. GantonioRG9).
+        if self.rules["account_identifiers"].enabled:
+            person_tokens = {
+                word
+                for c in changes_log
+                if c.rule_id in {"names_ner", "names_caps", "filiation_names", "parents_names"}
+                for word in _NAME_WORD.findall(_name_key(c.original))
+                if len(word) >= 5
+            }
+            if person_tokens:
+                def replace_personal_handle(match):
+                    token = match[1]
+                    folded = _name_key(token)
+                    if not (any(ch.isupper() for ch in token) and any(ch.islower() for ch in token)):
+                        return token
+                    if not any(pt in folded for pt in person_tokens):
+                        return token
+                    rep = self._get_entity_rep("USUARIO", "account_identifiers", token)
+                    record_counted("account_identifiers", token, rep)
+                    return rep
+
+                body = _PERSONAL_HANDLE.sub(replace_personal_handle, body)
 
         # 11. Emails
         if self.rules.get("email") and self.rules["email"].enabled:
@@ -1132,25 +1476,46 @@ class MarkdownSanitizer:
 
         detected_names = {_name_key(c.original) for c in changes_log
                           if c.rule_id in {"names_ner", "names_caps", "filiation_names", "parents_names"}}
+        # Añade también el orden natural "Nombre Apellido" de autores bibliográficos ("Apellido, Nombre")
+        detected_names.update(authors.values())
         path_names = {name for name in detected_names if " " in name or len(name) >= 5}
-        detected_names = {name for name in detected_names if " " in name}
+        multi_names = {name for name in detected_names if " " in name}
+        single_url_names = set()
+        for name in detected_names:
+            parts = name.split()
+            candidates = [name] if len(parts) == 1 else [parts[-1]]
+            for word in candidates:
+                if (len(word) >= 5 and word not in _URL_SAFE_SINGLE_WORDS
+                        and word not in _NONPERSON_WORDS and word not in _PLATFORM_BRANDS
+                        and not is_spanish_word(word) and not is_given_name(word)):
+                    single_url_names.add(word)
+                    if word == "yusef":
+                        single_url_names.add("yusuf")
         path_name_pattern = re.compile(
             r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(path_names))) + r")(?!\w)"
         ) if path_names else None
         identities = set(known_variants.values())
         short_names = {name.casefold() for name in known_variants if " " not in name}
+        url_alts = [r" (?:[^\W\d_]+ ){0,2}".join(map(re.escape, name.split())) for name in sorted(multi_names)]
+        url_alts.extend(re.escape(word) for word in sorted(single_url_names))
         name_in_url = re.compile(
-            r"(?<!\w)(?:" + "|".join(r" (?:[a-z] )?".join(map(re.escape, name.split()))
-                                    for name in sorted(detected_names)) + r")(?!\w)"
-        ) if detected_names else None
+            r"(?<!\w)(?:" + "|".join(url_alts) + r")(?!\w)"
+        ) if url_alts else None
 
         def sensitive_url(url):
             if self.rules["account_identifiers"].enabled and _SOCIAL_URL.search(url):
                 return True
             if "://" not in url:
                 return bool(path_name_pattern and path_name_pattern.search(_name_key(url)))
-            return (nombre_regnal_en_url(url, identities, short_names)
-                    or bool(name_in_url and name_in_url.search(_name_key(url))))
+            if nombre_regnal_en_url(url, identities, short_names):
+                return True
+            if name_in_url and name_in_url.search(_name_key(url)):
+                return True
+            if self.geo_pattern and self.rules["geo_zones"].enabled:
+                url_path = re.sub(r"^https?://[^/]+", "", url, flags=re.I)
+                if self.geo_pattern.search(re.sub(r"[+_./-]+", " ", url_path)):
+                    return True
+            return False
 
         def removed_link(original, replacement):
             nonlocal total_changes

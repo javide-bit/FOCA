@@ -44,8 +44,7 @@ def process_cli(args):
                 subdirs.sort()
                 for f in sorted(files):
                     fp = os.path.normpath(os.path.join(root, f))
-                    if (file_handlers.is_supported_file(fp) and not f.endswith(".anon.md")
-                            and f not in {"informe.md", "mapping.json"} and not f.startswith("certificado_auditoria_")):
+                    if file_handlers.is_supported_file(fp) and not file_handlers.is_generated_output(f):
                         files_to_process.append(fp)
 
     files_to_process = list(dict.fromkeys(str(Path(path).resolve()) for path in files_to_process))
@@ -199,6 +198,8 @@ def main():
         parser.add_argument("--mask", help="Texto de reemplazo uniforme (ej: '[CONFIDENCIAL]' o '████████')")
         parser.add_argument("--audit", action="store_true", help="Generar certificado de auditoría SHA-256 (RGPD)")
         parser.add_argument("--export-pseudonyms", action="store_true", help="Exportar correspondencias de seudónimos en JSON")
+        parser.add_argument("--visual-regions", help="JSON con los rectángulos: {página: [[x0,y0,x1,y1], ...]}")
+        parser.add_argument("--visual-output", help="Ruta del PDF nuevo con las zonas borradas de la imagen")
         parser.add_argument("--custom-words", help="Lista de palabras personalizadas a borrar separadas por comas")
         parser.add_argument("--actas", action="store_true", help="Aplicar el flujo de actas a todos los documentos del lote")
         parser.add_argument("--seed", "--semilla", help="Archivo privado JSON o TXT con las entidades conocidas")
@@ -219,6 +220,12 @@ def main():
         )
 
         args = parser.parse_args()
+        if args.visual_regions or args.visual_output:
+            if len(args.input) != 1 or not args.visual_regions or not args.visual_output:
+                parser.error("Indica un solo PDF de entrada, --visual-regions y --visual-output.")
+            from visual_pdf import redact_pdf_visual
+            redact_pdf_visual(args.input[0], args.visual_output, args.visual_regions)
+            return
         sys.exit(process_cli(args))
 
 

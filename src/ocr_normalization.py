@@ -194,10 +194,17 @@ def _title_key(line: str) -> str:
     return " ".join(_fold(line.strip(" .:-—–#\t\r\n")).split())
 
 
+_SPACED_LETTERS = re.compile(r"(?<!\w)(?:[^\W\d_][ \t]){3,}[^\W\d_](?!\w)")
+
+
 def _discard_line(line: str, heading: bool) -> bool:
     content = line.strip(" \t|\r\n")
     if not content or re.fullmatch(r"\d{1,3}", content):
         return True
+    # Rótulos espaciados letra a letra (p. ej. "A D V E R T E N C I A S   L E G A L E S :")
+    spaced_words = [re.sub(r"[ \t]+", "", m[0]) for m in _SPACED_LETTERS.finditer(content)]
+    if any(len(word) >= 4 and is_spanish_word(word) for word in spaced_words):
+        return False
     words = _WORD.findall(content)
     alphanumeric_ratio = sum(char.isalnum() for char in content) / len(content)
     if alphanumeric_ratio < 0.5:
@@ -336,12 +343,14 @@ def person_span(text: str, start: int, end: int, known_names: Iterable[str] = ()
                 break
         if key not in _PARTICLE and key not in known and is_spanish_word(word):
             strong_after = _PERSON_AFTER.match(text[start + token.end():])
-            known_given = key in given_names() and word[0].isupper()
+            known_given = key in given_names() and (word[0].isupper() or strong)
             surname = accepted and word[0].isupper() and (not word.isupper() or strong_before)
-            if not (known_given or surname or strong_after or (strong_before and (strong or word[0].isupper()))):
+            if not (known_given or surname or strong_after or (strong_before and word[0].isupper())):
                 break
         accepted.append((token.end(), key))
         cursor = token.end()
     while accepted and accepted[-1][1] in _PARTICLE:
         accepted.pop()
-    return (start, start + accepted[-1][0]) if accepted else None
+    if not accepted or not any(len(key) >= 2 for _, key in accepted):
+        return None
+    return (start, start + accepted[-1][0])

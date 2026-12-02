@@ -29,6 +29,17 @@ def is_supported_file(filepath: str) -> bool:
     return ext in {".md", ".markdown", ".txt", ".text", ".log", ".csv", ".json", ".docx", ".pdf"}
 
 
+def is_generated_output(filename: str) -> bool:
+    """True para ficheros generados por FOCA que no deben reintroducirse al cargar una carpeta."""
+    low = filename.lower()
+    return (
+        low.endswith(".anon.md")
+        or low in {"informe.md", "mapping.json"}
+        or low.startswith("certificado_auditoria_")
+        or low.startswith("correspondencias_seudonimos_")
+    )
+
+
 def result_path(folder: str, original: str, contains_person: bool) -> str:
     name = os.path.basename(original)
     if contains_person:

@@ -193,6 +193,34 @@ class TestPoliceBatch(unittest.TestCase):
                 self.assertEqual(first.mapping, second.mapping)
                 self.assertEqual(first.report(), second.report())
 
+    def test_frontmatter_and_narrative_denunciante_do_not_corrupt_acta(self):
+        doc = (
+            "---\n"
+            'title: "A D V E R T E N C I A S   L E G A L E S"\n'
+            "---\n"
+            "Instructor: 152278 Atestado nº: 24879/26\n"
+            "COMPARECE: acredita ser Mykhaylo DRAGANCHUK, con domicilio en Calle De Fraga, Nº 5, P01 A, de Madrid.\n"
+            "MANIFIESTA: Que el denunciante posee fotos de los daños, adjuntándose a la presente.\n"
+            "Que los hechos ocurrieron en Calle De Fraga, entre las 20:25 y 20:51.\n"
+            "A D V E R T E N C I A S   L E G A L E S :\n"
+            "art. 433 de L.E.Crim., del R.D. que lo desarrolla, firma/n el presente documento.\n"
+            "El Policía con C.P 132.048 y Instructor: 132048.\n"
+        )
+        batch = self.run_batch(doc)
+        out = cleaned(batch)[0]
+        self.assertNotIn("title:", out)
+        self.assertNotIn("Mykhaylo", out)
+        self.assertNotIn("Fraga", out)
+        self.assertNotIn("132.048", out)
+        self.assertIn("Que el denunciante posee fotos de los daños", out)
+        self.assertIn("art. 433 de L.E.Crim.", out)
+        self.assertIn("del R.D. que lo desarrolla", out)
+        self.assertIn("firma/n el presente documento", out)
+        self.assertIn("A D V E R T E N C I A S   L E G A L E S :", out)
+        self.assertEqual(batch.reviews, [])
+        for row in batch.mapping:
+            self.assertEqual(row["ocurrencias"], out.count(row["placeholder"]))
+
 
 if __name__ == "__main__":
     unittest.main()

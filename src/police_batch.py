@@ -15,11 +15,17 @@ from sanitizer import (
 
 _ACTA = re.compile(r"\bacta\s+de\s+declaraci[oó]n\b", re.I)
 _RITUAL = re.compile(r"\b(?:p?reguntad[oa]s?|manifiestan?|atestado|instructor|secretario)\b", re.I)
+_FRONTMATTER = re.compile(r"\A(---\s*\n.*?\n---\s*\n?)", re.DOTALL)
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _FIELD = re.compile(
     r"\b(?P<label>acredita[ \t]+ser|denunciante(?:[ \t]+y/o[ \t]+testigo)?|"
     r"filiad[oa](?:[ \t]+como)?|identificad[oa](?:[ \t]+en[ \t]+v[ií]a[ \t]+p[uú]blica)?|"
     r"conocid[oa][ \t]+como|apodad[oa]|alias|llamad[oa]|hij[oa]s?[ \t]+de)"
-    r"[ \t:*]+(?:\n[ \t]*)?(?:D(?:ña|na|ª)?\.[ \t]*)?", re.I,
+    r"(?P<sep>[ \t:*]+)(?:\n[ \t]*)?(?:D(?:ña|na|ª)?\.[ \t]*)?", re.I,
+)
+_BEFORE_NARRATIVE_ROLE = re.compile(r"\b(?:el|la|al|del|dicho|dicha|este|esta|ese|esa|un|una|como|de)[ \t]+$", re.I)
+_FILIATION_AFTER = re.compile(
+    r"\s*,?\s*(?:nacid[oa]|hij[oa]|con[ \t]+(?:DNI|NIE|domicilio)|pa[ií]s|de[ \t]+nacionalidad)\b", re.I
 )
 _UPPER = r"[A-ZÁÉÍÓÚÜÑ][^\W\d_]*(?:[-’'][^\W\d_]+)*"
 _UPPER_START = re.compile(rf"(?<!\w){_UPPER}(?!\w)")
@@ -158,12 +164,33 @@ def _candidates(text, blocked, engine, registry):
         if (start, end) not in candidates:
             candidates[start, end] = rule_id
 
+    first_names = given_names()
     for field in _FIELD.finditer(text):
-        rule = "parents_names" if field["label"].casefold().startswith(("hijo", "hija")) else "filiation_names"
+        label = field["label"].casefold()
+        rule = "parents_names" if label.startswith(("hijo", "hija")) else "filiation_names"
         if not engine.rules[rule].enabled:
             continue
-        name = _TITLED.match(view, field.end()) or _ANY_FIELD_NAME.match(view, field.end())
-        if name and (name[0][0].isupper() or _FIELD_END.match(text, name.end())):
+        titled = _TITLED.match(view, field.end())
+        if label.startswith(("denunciante", "filiad", "identificad")) and ":" not in field["sep"]:
+            if _BEFORE_NARRATIVE_ROLE.search(text[max(0, field.start() - 18):field.start()]):
+                if not (titled and _FILIATION_AFTER.match(text, titled.end())):
+                    continue
+        name = titled or _ANY_FIELD_NAME.match(view, field.end())
+        if not name:
+            continue
+        if titled is None:
+            words = _ALPHA.findall(name[0])
+            if not words:
+                continue
+            has_filiation = bool(_FILIATION_AFTER.match(text, name.end()))
+            if not has_filiation:
+                if not _FIELD_END.match(text, name.end()) or len(words) > 3:
+                    continue
+                if is_spanish_word(words[0]) and _name_key(words[0]) not in first_names:
+                    continue
+                if all(is_spanish_word(w) and _name_key(w) not in first_names for w in words):
+                    continue
+        if name[0][0].isupper() or _FIELD_END.match(text, name.end()):
             add(name.start(), name.end(), rule, strong=True)
             if rule == "parents_names":
                 conjunction = re.compile(r"[ \t]+y[ \t]+", re.I).match(view, name.end())
@@ -182,7 +209,6 @@ def _candidates(text, blocked, engine, registry):
                     add(start, end, "names_ner", report=True)
 
     if engine.rules["names_caps"].enabled:
-        first_names = given_names()
         accepted_end = 0
         for token in _UPPER_START.finditer(view):
             if token.start() < accepted_end:
@@ -192,9 +218,12 @@ def _candidates(text, blocked, engine, registry):
             bounds = person_span(view, start, end, known)
             if bounds:
                 words = _ALPHA.findall(view[slice(*bounds)])
+                if not words or not any(len(w) >= 2 for w in words):
+                    continue
                 first_is_name = _name_key(words[0]) in first_names
-                uncommon = not is_spanish_word(words[0])
-                full_name = len(words) >= 2 and (first_is_name or (uncommon and not is_spanish_word(words[-1])))
+                uncommon = len(words[0]) >= 2 and not is_spanish_word(words[0])
+                full_name = (len(words) >= 2 and len(words[-1]) >= 2
+                             and (first_is_name or (uncommon and not is_spanish_word(words[-1]))))
                 name_context = _PERSON_CUE.search(view[max(0, start - 24):start])
                 given_name = len(words) == 1 and first_is_name and (uncommon or name_context)
                 if full_name or given_name:
@@ -231,9 +260,12 @@ def _exact(text, registry, *, orgs, check_person_span=True):
                        match.entity.key, kind != "ORG" or orgs == "anonimizar", match.entity.ambiguous)
 
 
-def _mark_review(source, mapped, issue, document):
+def _mark_review(source, mapped, issue, document, *, pre_mapped=None, base_offset=0):
     start, end, reason = issue
-    offset, _ = mapped.original_span(start, end)
+    orig_start, orig_end = mapped.original_span(start, end)
+    if pre_mapped is not None:
+        orig_start, _ = pre_mapped.original_span(orig_start, orig_end)
+    offset = base_offset + orig_start
     # Los alrededores pueden contener otros candidatos. Solo se muestran las palabras
     # de la plantilla y los marcadores ya sustituidos.
     lo, hi = max(0, start - 40), min(len(mapped.text), end + 40)
@@ -267,20 +299,65 @@ def sanitize_batch(engine, contents, *, police, seed_path, registry_path, orgs, 
     from pathlib import Path
 
     from entity_registry import EntityRegistry, canonical_key
-    from ocr_normalization import clean_ocr, is_spanish_word
-    from police_rules import detect_police_spans
+    from ocr_normalization import MappedText, clean_ocr, is_spanish_word
+    from police_rules import detect_police_spans, find_known_streets, street_base
 
     registry_path = Path(registry_path) if registry_path else None
     registry = EntityRegistry.load(registry_path) if registry_path and registry_path.is_file() else EntityRegistry()
     if seed_path:
         registry.load_seed(seed_path)
     batch = BatchResult([], indices, registry=registry)
-    mapped_docs = {i: clean_ocr(contents[i]) for i in indices}
     enabled = lambda rule: engine.rules[rule].enabled
+    frontmatter_kept = {}
+    pre_ledger = defaultdict(list)
+    pre_mapped_docs = {}
+    body_offsets = {}
+    mapped_docs = {}
+    for i in indices:
+        source = contents[i]
+        fm_match = _FRONTMATTER.match(source)
+        fm_text = fm_match.group(1) if fm_match else ""
+        body_source = source[len(fm_text):]
+        body_offsets[i] = len(fm_text)
+        if fm_text and enabled("yaml_frontmatter"):
+            frontmatter_kept[i] = ""
+            pre_ledger[i].append(ChangeLogItem(
+                "yaml_frontmatter", engine.rules["yaml_frontmatter"].name, fm_text[:40] + "...", ""
+            ))
+        else:
+            frontmatter_kept[i] = fm_text
+        if enabled("html_comments"):
+            comment_edits = []
+            for match in _HTML_COMMENT.finditer(body_source):
+                comment_edits.append((match.start(), match.end(), ""))
+                snippet = match[0][:35] + ("..." if len(match[0]) > 35 else "")
+                pre_ledger[i].append(ChangeLogItem("html_comments", engine.rules["html_comments"].name, snippet, ""))
+            pre_mapped = MappedText(body_source)._edit(comment_edits)
+        else:
+            pre_mapped = MappedText(body_source)
+        pre_mapped_docs[i] = pre_mapped
+        mapped_docs[i] = clean_ocr(pre_mapped.text)
+
     supplementary = {i: detect_police_spans(mapped.text, orgs=orgs, atestado=atestado,
                       carnes=enabled("ref_numbers") if carnes is None else carnes, addresses=enabled("addresses"),
                       dni=enabled("dni_nie_cif"), phones=enabled("phone"), geo=enabled("geo_zones"),
                       geo_pattern=engine.geo_pattern) for i, mapped in mapped_docs.items()}
+    if enabled("addresses"):
+        street_owners = defaultdict(set)
+        for i, spans in supplementary.items():
+            doc_text = mapped_docs[i].text
+            for span in spans:
+                if span.category == "DOMICILIO":
+                    base = street_base(doc_text[span.start:span.end])
+                    if base:
+                        street_owners[_name_key(base)].add(span.identity)
+        street_identities = {
+            base_key: next(iter(ids)) if len(ids) == 1 else base_key
+            for base_key, ids in street_owners.items()
+        }
+        if street_identities:
+            for i, mapped in mapped_docs.items():
+                supplementary[i] = _select([*supplementary[i], *find_known_streets(mapped.text, street_identities)])
     for i, mapped in mapped_docs.items():
         supplementary[i] = _select([*supplementary[i], *_shared_spans(mapped.text, engine)])
     if engine.geo_pattern and enabled("geo_zones"):
@@ -347,7 +424,8 @@ def sanitize_batch(engine, contents, *, police, seed_path, registry_path, orgs, 
     misc.mask_tag = None
     misc._get_entity_rep = lambda category, rule_id, value, identity=None: tag(
         category, identity if identity is not None else " ".join(value.split()))
-    for rule in _PERSON_RULES | {"addresses", "geo_zones", "email", "iban", "license_plate", "birth_details"}:
+    for rule in _PERSON_RULES | {"addresses", "geo_zones", "email", "iban", "license_plate", "birth_details",
+                                 "yaml_frontmatter", "html_comments"}:
         misc.set_rule_enabled(rule, False)
 
     for i, source in enumerate(contents):
@@ -383,7 +461,7 @@ def sanitize_batch(engine, contents, *, police, seed_path, registry_path, orgs, 
 
         substitutions = []
         expected = []
-        ledger = []
+        ledger = list(pre_ledger[i])
         reserved = {}
         for span in spans:
             original = text[span.start:span.end]
@@ -430,9 +508,12 @@ def sanitize_batch(engine, contents, *, police, seed_path, registry_path, orgs, 
         altered, total = _rate(_apply(text, spans, expected), cleaned, generic_spans)
         batch.changed_tokens += altered
         batch.reference_tokens += total
-        batch.reviews.extend(_mark_review(source, mapped, issue, i + 1) for issue in sorted(set(issues[i])))
+        batch.reviews.extend(
+            _mark_review(source, mapped, issue, i + 1, pre_mapped=pre_mapped_docs[i], base_offset=body_offsets[i])
+            for issue in sorted(set(issues[i]))
+        )
         counts = dict(Counter(change.rule_name for change in ledger))
-        batch.results.append(SanitizeResult(source, cleaned, counts, len(ledger), ledger,
+        batch.results.append(SanitizeResult(source, frontmatter_kept[i] + cleaned, counts, len(ledger), ledger,
                                             path_name_pattern=_path_pattern(registry)))
 
     for entity in registry.entities:

@@ -3,7 +3,7 @@ chcp 65001 > nul
 title FOCA - Compilador a Ejecutable Portable (.exe)
 echo.
 echo ======================================================
-echo   🦭 FOCA v2.1 - Compilador de Binario Portable
+echo   🦭 FOCA v2.2 - Compilador de Binario Portable
 echo   Genera un archivo FOCA.exe para distribuir en Windows
 echo ======================================================
 echo.

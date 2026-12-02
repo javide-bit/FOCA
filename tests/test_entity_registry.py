@@ -83,6 +83,15 @@ class EntityRegistryTests(unittest.TestCase):
             self.assertEqual(identity.variants, {"Tomás Ibarra"})
             self.assertEqual(list(restored.exact("[PERSONA_42]")), [])
 
+    def test_single_character_person_aliases_are_never_registered(self):
+        registry = EntityRegistry()
+        registry.register("PERSONA", "R T")
+        registry.register("PERSONA", "J. Pérez")
+        registry.register("PERSONA", "Al-nashid")
+        text = "art. 433 de L.E.Crim., del R.D., al respecto y firma/n. Acudió J. Pérez."
+        matches = [m.surface for m in registry.exact(text)]
+        self.assertEqual(matches, ["J. Pérez"])
+
 
 if __name__ == "__main__":
     unittest.main()
